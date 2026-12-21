@@ -5,10 +5,12 @@ import android.util.Base64
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.security.SignatureException
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -78,6 +80,33 @@ class RecoverySystemTest {
     val block = bytes(RSA_CMS)
     block[block.size - 1] = (block[block.size - 1] + 1).toByte()
     assertRejected("signature digest verification failed", signedPackage(block), trusted(RSA_CERT))
+  }
+
+  @Test
+  fun malformedBlocksThrowWhatVerifyPackageDeclares() {
+    // An ECDSA signature that is no DER sequence: the provider cannot read it, which is not the same as a wrong one.
+    val notASequence = bytes(EC_CMS)
+    val value = notASequence.size - 72  // the block's last element, 72 bytes
+    assertEquals(0x30, notASequence[value].toInt())
+    notASequence[value] = 0x31
+    assertThrows(SignatureException::class.java) {
+      RecoverySystem.verifyPackage(signedPackage(notASequence), null, trusted(EC_CERT))
+    }
+    // The signer's version, INTEGER 1, as an OCTET STRING: the block itself still parses.
+    val badSigner = bytes(EC_CMS)
+    val signer = String(badSigner, Charsets.ISO_8859_1).lastIndexOf("\u0002\u0001\u00010")
+    assertTrue(signer > badSigner.size / 2)
+    badSigner[signer] = 4
+    assertThrows(IOException::class.java) { RecoverySystem.verifyPackage(signedPackage(badSigner), null, trusted(EC_CERT)) }
+  }
+
+  @Test
+  fun theListenersExceptionIsItsOwn() {
+    val thrown = IllegalStateException("the app's")
+    val e = assertThrows(IllegalStateException::class.java) {
+      RecoverySystem.verifyPackage(signedPackage(bytes(RSA_CMS)), { if (it > 0) throw thrown }, trusted(RSA_CERT))
+    }
+    assertSame(thrown, e)
   }
 
   @Test

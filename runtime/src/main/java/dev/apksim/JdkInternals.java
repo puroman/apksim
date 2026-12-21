@@ -2,7 +2,9 @@ package dev.apksim;
 
 import android.app.ActivityThread;
 import android.app.Application;
+import android.net.InetAddresses;
 import android.provider.Settings;
+import android.util.Log;
 import com.android.internal.org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import com.android.internal.org.bouncycastle.cert.X509CertificateHolder;
 import com.android.internal.org.bouncycastle.cms.CMSException;
@@ -13,9 +15,14 @@ import com.android.internal.org.bouncycastle.cms.SignerInformation;
 import com.android.internal.org.bouncycastle.cms.jcajce.JcaSimpleSignerInfoVerifierBuilder;
 import com.android.internal.org.bouncycastle.operator.OperatorCreationException;
 import java.io.ByteArrayInputStream;
+import java.io.FileDescriptor;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
+import java.nio.ByteBuffer;
 import java.security.NoSuchAlgorithmException;
 import java.security.SignatureException;
 import java.security.cert.CertificateException;
@@ -33,8 +40,9 @@ import java.util.NoSuchElementException;
  * {@code sun.*} classes are one boot class path; here they are the JDK's, in packages java.base does not export (or
  * with members libcore added, or gone), so a call threw IllegalAccessError. {@link FrameworkFlattener} rewrites the
  * framework's references to the classes in its {@code JDK_INTERNALS} to the ones here, which have the members the
- * framework uses, written on public API, and fails the build at a reference nobody has looked at.
- * docs/internals/robolectric-overrides.md "JDK internals the framework calls".
+ * framework uses, written on public API; so are members libcore added to public classes ({@code JDK_MEMBERS}), to the
+ * static methods. It fails the build at a reference nobody has looked at.
+ * docs/internals/robolectric-overrides.md "Stand-ins for the JDK classes the framework calls".
  */
 public final class JdkInternals {
   private JdkInternals() {}
@@ -49,10 +57,46 @@ public final class JdkInternals {
     return setting == null ? null : (Boolean) setting.equals("24");
   }
 
+  /** {@code InetAddress.getAllByNameOnNet}: every network is the Mac's, so the one lookup there is (NetResolver's). */
+  public static InetAddress[] getAllByNameOnNet(String host, int netId) throws UnknownHostException {
+    return InetAddress.getAllByName(host);
+  }
+
+  public static InetAddress getByNameOnNet(String host, int netId) throws UnknownHostException {
+    return InetAddress.getByName(host);
+  }
+
+  /** {@code InetAddress.parseNumericAddress}: the address written out, never looked up; none is the loopback one. */
+  public static InetAddress parseNumericAddress(String address) {
+    return address == null || address.isEmpty() ? InetAddresses.parseNumericAddress("::1") : InetAddresses.parseNumericAddress(address);
+  }
+
+  /** {@code DatagramSocket.getFileDescriptor$}: the JDK does not give it out, so one that is no open file. */
+  public static FileDescriptor getFileDescriptor(DatagramSocket socket) {
+    return new FileDescriptor();
+  }
+
+  /** {@code ByteBuffer.setAccessible}: MediaCodec makes a buffer the app has given back throw. Here it stays usable. */
+  public static void setAccessible(ByteBuffer buffer, boolean accessible) {}
+
+  /** {@code System.logI} and {@code logW}: libcore's way to logcat. */
+  public static void logI(String message) {
+    Log.i("System", message);
+  }
+
+  public static void logI(String message, Throwable e) {
+    Log.i("System", message, e);
+  }
+
+  public static void logW(String message) {
+    Log.w("System", message);
+  }
+
   /** {@code sun.security.pkcs.PKCS7} as RecoverySystem.verifyPackage uses it: a signed-data block, detached. */
   public static final class PKCS7 {
     private final CMSSignedData block;
     private final X509Certificate[] certificates;
+    private final int signers;
 
     /** Reads one block; what follows it in the stream is left (a package's signature is followed by its footer). */
     public PKCS7(InputStream in) throws IOException {
@@ -62,6 +106,7 @@ public final class JdkInternals {
         List<X509Certificate> all = new ArrayList<>();
         for (X509CertificateHolder holder : block.getCertificates().getMatches(null)) all.add(certificate(factory, holder));
         certificates = all.toArray(new X509Certificate[0]);
+        signers = block.getSignerInfos().size();  // parsed only when asked for, so a malformed one throws here
       } catch (CMSException | CertificateException | RuntimeException e) {
         throw new IOException("Error parsing PKCS7 block", e);
       }
@@ -77,9 +122,8 @@ public final class JdkInternals {
     }
 
     public SignerInfo[] getSignerInfos() {
-      int n = block.getSignerInfos().size();
-      SignerInfo[] infos = new SignerInfo[n];
-      for (int i = 0; i < n; i++) infos[i] = new SignerInfo(i);
+      SignerInfo[] infos = new SignerInfo[signers];
+      for (int i = 0; i < signers; i++) infos[i] = new SignerInfo(i);
       return infos;
     }
 
@@ -89,10 +133,11 @@ public final class JdkInternals {
      * is the caller's question there too.
      */
     public SignerInfo verify(SignerInfo info, InputStream content) throws NoSuchAlgorithmException, SignatureException {
+      Content signed = new Content(content);
       try {
         // The content comes with the call, and a SignerInformation has it from the block it was read from.
         SignerInformation signer = new ArrayList<>(
-            new CMSSignedData(new Content(content), block.toASN1Structure()).getSignerInfos().getSigners()).get(info.index);
+            new CMSSignedData(signed, block.toASN1Structure()).getSignerInfos().getSigners()).get(info.index);
         X509Certificate certificate = null;
         for (X509Certificate c : certificates) {
           if (signer.getSID().match(new X509CertificateHolder(c.getEncoded()))) {
@@ -116,6 +161,12 @@ public final class JdkInternals {
         throw new NoSuchAlgorithmException(e);
       } catch (CMSException | CertificateException | IOException e) {
         throw new SignatureException("Error verifying signature", e);
+      } catch (RuntimeException e) {
+        // Bouncy Castle's for a signature value the provider cannot read (an ECDSA one that is no DER sequence, an RSA one
+        // of the wrong length), and its ASN.1 parser's. What the caller's stream threw is the caller's: RecoverySystem
+        // tells the app's progress listener from there.
+        if (e == signed.thrown) throw e;
+        throw new SignatureException("Error verifying signature", e);
       }
     }
   }
@@ -132,6 +183,7 @@ public final class JdkInternals {
   /** A stream as the content of a block, read as it is digested: a package is larger than the heap. */
   private static final class Content implements CMSTypedData {
     private final InputStream in;
+    RuntimeException thrown;
 
     Content(InputStream in) {
       this.in = in;
@@ -144,7 +196,18 @@ public final class JdkInternals {
 
     @Override
     public void write(OutputStream out) throws IOException {
-      in.transferTo(out);
+      byte[] buffer = new byte[16384];
+      while (true) {
+        int n;
+        try {
+          n = in.read(buffer);
+        } catch (RuntimeException e) {
+          thrown = e;
+          throw e;
+        }
+        if (n < 0) return;
+        out.write(buffer, 0, n);
+      }
     }
 
     @Override

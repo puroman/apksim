@@ -286,28 +286,43 @@ change every launch and the AOT cache, and open the JDK's internals to app code.
 - `PKCS7`, `SignerInfo`: `RecoverySystem.verifyPackage` (public API) reads the block and checks the signature with the
   framework's own Bouncy Castle (CMS), streaming the package. The framework's body still finds the footer, compares the
   key with the trusted certificates and reports progress. As in libcore, an expired certificate passes, and one whose key
-  usage excludes signing does not. `RecoverySystemTest`: blocks made with OpenSSL, RSA without signed attributes and EC
-  with; a changed package, a changed signature and an untrusted certificate are SignatureExceptions.
+  usage excludes signing does not. Bouncy Castle throws unchecked for a signature value the provider cannot read and for a
+  malformed signer, which it parses late: they become the SignatureException and IOException of a device, and what the
+  app's progress listener throws passes through. `RecoverySystemTest`: blocks made with OpenSSL, RSA without signed
+  attributes and EC with; a changed package, a changed signature and an untrusted certificate are SignatureExceptions.
 - `CalendarDataUtility`, `LanguageTag`: `libcore.icu.LocaleData`, and through it `SimpleDateFormatData` and
   `DecimalFormatData`. Hidden API, which older code reads by reflection for month names or the first day of the week.
 - `CompoundEnumeration` (gone since JDK 9): `getResources` of a `BaseDexClassLoader` with shared libraries
   (`DexLoadingTest.resourcesOfSharedLibrariesAreListed`).
-- `java.text.DateFormat.is24Hour`, a field libcore added to a public class, is read from `Settings.System.TIME_12_24`,
-  from which ActivityThread sets it on a device. `getTimeFormat` threw NoSuchFieldError.
+- Members libcore added to public JDK classes (`JDK_MEMBERS`, static methods of `JdkInternals`), which threw
+  NoSuchMethodError, mostly out of public API (`LibcoreMembersTest`):
+  - `InetAddress.getAllByNameOnNet`, `getByNameOnNet`: `Network.getAllByName` and `getByName`, now the JDK's lookup,
+    and so `NetResolver`'s. `parseNumericAddress`: `VpnService.Builder`'s methods that take addresses as text.
+  - `DatagramSocket.getFileDescriptor$`: `TrafficStats.untagDatagramSocket`, `VpnService.protect` (false). The JDK does
+    not give the descriptor out, so it is one that is no open file, and `ParcelFileDescriptor.fromDatagramSocket` throws.
+  - `ByteBuffer.setAccessible` does nothing: a MediaCodec buffer the app has given back stays usable. `System.logI`,
+    `logW` go to logcat.
+  - `DateFormat.is24Hour`, a field, is read from `Settings.System.TIME_12_24`, from which ActivityThread sets it on a
+    device (`SimpleDateFormatData.getTimeFormat`).
 - `ShadowSimICU`: `ICU.getBestDateTimePattern`, which those time patterns come from. Robolectric's shadow answers four
   skeletons in US English and gives any other back as it is ("Hm" for "HH:mm"); ICU's own generator answers now.
   `LocaleDataTest` compares names, weeks, date patterns and number symbols with `android.icu` for 19 locales (right to
   left, Persian, Buddhist and Japanese calendars, other digits, `-u-fw-` and `-u-nu-`), and a few with CLDR's values.
 
-`JDK_INTERNALS_LEFT` names each framework class whose references stay, with the reason. **`build.sh` fails** for a
-reference that is in neither table, a stand-in without a member the framework calls, and a reason no longer needed, so a
-framework upgrade cannot bring one in unseen. The list by hand (its `sun.misc.Unsafe` rows are fine, `jdk.unsupported`
-exports it; the `java.*` classes are the JDK's own copies here):
+`JDK_LEFT` names every other reference, class and target, with the reason it stays. **`build.sh` fails** for a reference
+to an internal class, or to a member the JDK's class does not have or keeps to itself, that is in none of the tables, for
+a stand-in without the member called, and for a reason no longer needed, so a framework upgrade cannot bring one in
+unseen. The stamp covers `JdkInternals`, so an edit there is checked too. ART's own methods of `java.io.FileDescriptor`
+get no stand-in: their callers are shadowed (above, who owns a number), or never run. Their rows in `JDK_LEFT` name the
+same classes as `checkDescriptorCalls` in the stub census, which verifies that each such shadow is there. Left out: the system server's classes
+(com.android.server), and the constructor without arguments the instrumentor adds. The internal classes by hand (the
+`sun.misc.Unsafe` rows are fine, `jdk.unsupported` exports it; the `java.*` classes are the JDK's own copies here):
 
     jdeps --multi-release 21 --ignore-missing-deps -verbose:class -e '^(jdk\.internal|sun)\..*' \
       work/lib/android-all-instrumented-*.jar
 
-Not done: other members libcore added to public `java.*` classes are not checked (many are Robolectric's interceptors');
+Not done: `PackageManager.getVerifiedSigningInfo` still throws IllegalAccessError (the APK verifier maps the file into a
+`java.nio.DirectByteBuffer`), and `libcore.icu.TimeZoneNames` UnsatisfiedLinkError, for a native method there is none of;
 reflection into the JDK's internals is not seen; nothing was compared with a device.
 
 ## Services Robolectric lacks

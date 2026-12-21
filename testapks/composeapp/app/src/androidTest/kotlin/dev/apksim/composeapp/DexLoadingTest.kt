@@ -1,5 +1,6 @@
 package dev.apksim.composeapp
 
+import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dalvik.system.DelegateLastClassLoader
@@ -22,6 +23,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -346,6 +348,22 @@ class DexLoadingTest {
     val texts = services.map { url -> url.openStream().use { it.reader().readText() } }
     assertTrue("$services", texts.isNotEmpty())
     assertEquals("$services", texts.distinct(), texts)
+  }
+
+  @Test
+  fun resourcesOfSharedLibrariesAreListed() {
+    // A loader with shared libraries (<uses-library>) lists theirs, its own and those of the libraries after it. Only
+    // hidden constructors take them, and a device refuses those to an app.
+    assumeTrue("hidden API", Build.FINGERPRINT == "robolectric")
+    fun loader(name: String, vararg libraries: Any?) = PathClassLoader::class.java.getConstructor(String::class.java,
+      String::class.java, ClassLoader::class.java, Array<ClassLoader>::class.java, Array<ClassLoader>::class.java)
+      .newInstance(pluginApk(name).path, null, ClassLoader.getSystemClassLoader(), *libraries)
+    fun found(loader: ClassLoader) = loader.getResources("AndroidManifest.xml").toList().map { File(it.path.substringBefore('!')).name }
+    val before = loader("before.apk", null, null)
+    val after = loader("after.apk", null, null)
+    assertEquals(listOf("before.apk"), found(before))
+    assertEquals(listOf("before.apk", "own.apk", "after.apk"), found(loader("own.apk", arrayOf(before), arrayOf(after))))
+    assertEquals(listOf("own.apk", "after.apk"), found(loader("own.apk", null, arrayOf(after))))
   }
 
   @Test

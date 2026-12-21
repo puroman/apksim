@@ -603,6 +603,7 @@ public class SimRunner extends RobolectricTestRunner {
       {"android.graphics.drawable.RippleDrawable", "dev.apksim.ShadowFastRipple", "0"},
       {"android.view.DisplayEventReceiver", "dev.apksim.ShadowSimDisplayEventReceiver", "0"},
       {"android.widget.Magnifier", "dev.apksim.ShadowSimMagnifier", "0"},
+      {"libcore.icu.ICU", "dev.apksim.ShadowSimICU", "0"},
       {"android.view.KeyCharacterMap", "dev.apksim.ShadowDeviceKeyCharacterMap", "0"},
       {"android.hardware.biometrics.BiometricManager", "dev.apksim.ShadowNoBiometrics", "0"},
       {"android.hardware.biometrics.BiometricPrompt", "dev.apksim.ShadowSimBiometricPrompt", "0"},

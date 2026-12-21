@@ -298,6 +298,8 @@ change every launch and the AOT cache, and open the JDK's internals to app code.
   NoSuchMethodError, mostly out of public API (`LibcoreMembersTest`):
   - `InetAddress.getAllByNameOnNet`, `getByNameOnNet`: `Network.getAllByName` and `getByName`, now the JDK's lookup,
     and so `NetResolver`'s. `parseNumericAddress`: `VpnService.Builder`'s methods that take addresses as text.
+    It parses with `InetAddresses`, whose Robolectric shadow looked names up (`isNumericAddress("localhost")` was true, a
+    host name sent a DNS query); `ShadowSimInetAddressUtils` lets through only addresses written out, as a device.
   - `DatagramSocket.getFileDescriptor$`: `TrafficStats.untagDatagramSocket`, `VpnService.protect` (false). The JDK does
     not give the descriptor out, so it is one that is no open file, and `ParcelFileDescriptor.fromDatagramSocket` throws.
   - `ByteBuffer.setAccessible` does nothing: a MediaCodec buffer the app has given back stays usable. `System.logI`,

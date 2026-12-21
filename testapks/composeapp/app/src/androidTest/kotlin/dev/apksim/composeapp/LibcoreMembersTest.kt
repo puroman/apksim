@@ -1,6 +1,7 @@
 package dev.apksim.composeapp
 
 import android.net.ConnectivityManager
+import android.net.InetAddresses
 import android.net.TrafficStats
 import android.net.VpnService
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -36,6 +37,16 @@ class LibcoreMembersTest {
     vpn.addAddress("10.0.0.2", 24).addAddress("fd00::2", 64).addRoute("0.0.0.0", 0).addDnsServer("192.0.2.1")
     assertThrows(IllegalArgumentException::class.java) { vpn.addDnsServer("dns.example") }
     assertThrows(IllegalArgumentException::class.java) { vpn.addDnsServer("") }  // the loopback address, which it refuses
+  }
+
+  /** A device's parser of written-out addresses, which those methods use, never looks a name up. */
+  @Test
+  fun aHostNameIsNoNumericAddress() {
+    val names = listOf("localhost", "", "1.2.3", "256.1.1.1", "1.2.3.4.5", "[::1]", "1.2.3.4:80", "a:b", "x::1")
+    assertEquals(emptyList<String>(), names.filter { InetAddresses.isNumericAddress(it) })
+    assertThrows(IllegalArgumentException::class.java) { InetAddresses.parseNumericAddress("localhost") }
+    val addresses = listOf("0.0.0.0", "192.0.2.1", "255.255.255.255", "::", "::1", "2001:db8::1:2", "FE80::1", "::ffff:192.0.2.1")
+    assertEquals(addresses, addresses.filter { InetAddresses.isNumericAddress(it) })
   }
 
   /** DatagramSocket.getFileDescriptor$. */

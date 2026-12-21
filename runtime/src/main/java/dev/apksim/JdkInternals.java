@@ -66,7 +66,7 @@ public final class JdkInternals {
     return InetAddress.getByName(host);
   }
 
-  /** {@code InetAddress.parseNumericAddress}: the address written out, never looked up; none is the loopback one. */
+  /** {@code InetAddress.parseNumericAddress}: the address written out, never looked up (ShadowSimInetAddressUtils); none is the loopback one. */
   public static InetAddress parseNumericAddress(String address) {
     return address == null || address.isEmpty() ? InetAddresses.parseNumericAddress("::1") : InetAddresses.parseNumericAddress(address);
   }

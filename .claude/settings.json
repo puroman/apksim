@@ -5,7 +5,8 @@
   },
   "permissions": {
     "deny": [
-      "Read(/work/autofill/**)"
+      "Read(/work/autofill/**)",
+      "Read(~/apksim/work/autofill/**)"
     ]
   },
   "hooks": {
@@ -15,37 +16,26 @@
         "hooks": [
           {
             "type": "command",
-            "if": "Bash(git *)",
-            "command": "python3",
-            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/guard-command.py"]
-          },
-          {
-            "type": "command",
-            "if": "Bash(gh pr merge*)",
-            "command": "python3",
-            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/guard-command.py"]
-          },
-          {
-            "type": "command",
-            "if": "Bash(pkill *)",
-            "command": "python3",
-            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/guard-command.py"]
-          },
-          {
-            "type": "command",
-            "if": "Bash(killall *)",
-            "command": "python3",
-            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/guard-command.py"]
+            "command": "sh",
+            "args": [
+              "-c",
+              "[ ! -f \"$0\" ] || exec python3 \"$0\"",
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/guard-command.py"
+            ]
           }
         ]
       },
       {
-        "matcher": "mcp__.*__pull_request_merge",
+        "matcher": "mcp__.*__(pull_request_merge|merge_pull_request)",
         "hooks": [
           {
             "type": "command",
-            "command": "python3",
-            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/guard-command.py"]
+            "command": "sh",
+            "args": [
+              "-c",
+              "[ ! -f \"$0\" ] || exec python3 \"$0\"",
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/guard-command.py"
+            ]
           }
         ]
       }
@@ -56,9 +46,13 @@
         "hooks": [
           {
             "type": "command",
-            "if": "Bash(gh pr create*)",
-            "command": "python3",
-            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/pr-created.py"]
+            "command": "sh",
+            "args": [
+              "-c",
+              "[ ! -f \"$0\" ] || exec python3 \"$0\"",
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/pr-created.py"
+            ],
+            "if": "Bash(gh pr create*)"
           }
         ]
       },
@@ -67,8 +61,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3",
-            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/pr-created.py"]
+            "command": "sh",
+            "args": [
+              "-c",
+              "[ ! -f \"$0\" ] || exec python3 \"$0\"",
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/pr-created.py"
+            ]
           }
         ]
       }

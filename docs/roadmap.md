@@ -87,7 +87,7 @@ current. Subagents for PR text, labels and thread replies use Haiku.
 
 ## Rules every lane follows
 
-- AGENTS.md first; a worktree gets a `work/` of its own ("Hard-won rules").
+- AGENTS.md first; a worktree gets a `work/` of its own ("Rules for every session").
 - Nine sessions share one Mac (12 cores, 24 GB): `APKSIM_STANDBY=0` unless warm launches are what is being tested,
   `--control auto`, at most `-j 3`, instances quit when done, Docker images tagged per lane. A one-off timing taken
   while other lanes run is noise; only interleaved A/B runs count.

@@ -2,10 +2,10 @@
 """PreToolUse hook: refuses the few shell commands that broke something here before and cannot be taken back.
 
 - `gh pr merge` that lets GitHub pick a squash's author email (it takes the account's, which is not the noreply one),
-  or that hands the merge to GitHub's auto-merge, which does the same.
+  or that hands the merge to GitHub's auto-merge, which does the same. MCP merge tools cannot set the email at all.
 - `pkill`/`killall` aimed at apksim's JVMs: the owner's own instance and the standbys match too.
-- git commands that throw away uncommitted work in the main checkout, which several sessions share. Linked worktrees
-  are a session's own and are left alone, and so is a clean checkout.
+- git commands that throw away uncommitted work in this repository's main checkout, which several sessions share.
+  Linked worktrees are a session's own and are left alone, except for the stash list, which they all share.
 
 The rules and their reasons are in AGENTS.md. It reads the command's text, so it catches a slip, not somebody working
 around it (`sh -c '...'`, a script). Exit 2 blocks the call and shows Claude the message; scripts/check-claude-hooks.py
@@ -14,31 +14,59 @@ tests it.
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 
+MERGE = "gh pr merge N --squash --author-email 7216340+aglose@users.noreply.github.com"
+# Words that can stand before a command without being one.
+PREFIXES = {"do", "then", "else", "elif", "if", "while", "until", "{", "!", "time", "env", "nohup", "sudo", "command", "exec"}
+
 
 def segments(command):
-    """The simple commands of a shell line as word lists: no heredoc bodies, nothing from inside quotes."""
+    """The simple commands of a shell text as word lists, without heredoc bodies, comments and redirections' `&`."""
     command = re.sub(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?^\s*\2\s*$", r"\3", command, flags=re.S | re.M)
-    command = command.replace("\\\n", " ")
-    lexer = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=";&|()")
-    lexer.whitespace_split = True
-    lexer.commenters = ""
-    words, out = [], []
-    for token in lexer:
-        if token and set(token) <= set(";&|()"):
+    out, words, word, quote, i = [], [], None, None, 0
+    while i < len(command):
+        c = command[i]
+        if quote:
+            if c == quote:
+                quote = None
+            elif c == "\\" and quote == '"' and i + 1 < len(command):
+                i += 1
+                word += command[i]
+            else:
+                word += c
+        elif c in "'\"":
+            quote, word = c, word or ""
+        elif c == "\\" and i + 1 < len(command):
+            i += 1
+            if command[i] != "\n":
+                word = (word or "") + command[i]
+        elif c == "#" and word is None:
+            end = command.find("\n", i)
+            i = len(command) if end < 0 else end
+            continue
+        elif c in ";|()`\n" or c == "&" and ">" not in (command[i - 1:i], command[i + 1:i + 2]):
+            words, word = words + ([word] if word is not None else []), None
             out.append(words)
             words = []
+        elif c.isspace():
+            words, word = words + ([word] if word is not None else []), None
         else:
-            words.append(token)
-    out.append(words)
+            word = (word or "") + c
+        i += 1
+    out.append(words + ([word] if word is not None else []))
     for words in out:
-        while words and re.match(r"^\w+=", words[0]):
-            words = words[1:]
-        if words:
-            yield words
+        while words:
+            if words[0] == "timeout":
+                words = words[1:]
+                while words and (words[0].startswith("-") or re.match(r"^[\d.]+[smhd]?$", words[0])):
+                    words = words[1:]
+            elif words[0] in PREFIXES or re.match(r"^\w+=", words[0]):
+                words = words[1:]
+            else:
+                yield words
+                break
 
 
 def git(folder, *args):
@@ -46,48 +74,88 @@ def git(folder, *args):
     return result.stdout if result.returncode == 0 else ""
 
 
-def shared_with_edits(folder):
-    """Whether folder is the main checkout (not a linked worktree) and has uncommitted edits."""
+def git_dirs(folder):
+    """The checkout's own git directory and the one all of the repository's checkouts share."""
     dirs = git(folder, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir").split("\n")
-    return len(dirs) > 1 and dirs[0] == dirs[1] and bool(git(folder, "status", "--porcelain").strip())
+    return (os.path.realpath(dirs[0]), os.path.realpath(dirs[1])) if len(dirs) > 1 else (None, None)
 
 
-def discards(args):
-    """Whether these git arguments throw away (or take away) other sessions' uncommitted edits."""
+def loses_work(args, folder):
+    """Whether these git arguments throw away work another session may own."""
     verb, rest = args[0], args[1:]
-    whole_tree = any(a in (".", "./", ":/", "*") for a in rest)
+    if verb not in ("reset", "clean", "stash", "checkout", "switch", "restore", "filter-repo", "filter-branch"):
+        return False
+    own, common = git_dirs(folder)
+    project = git_dirs(os.environ.get("CLAUDE_PROJECT_DIR") or os.path.dirname(os.path.abspath(__file__)))[1]
+    if not common or common != project:
+        return False  # another repository
+    if verb == "stash" and rest[:1] in (["drop"], ["clear"]):
+        return bool(git(folder, "stash", "list").strip())
+    if verb in ("filter-repo", "filter-branch"):
+        return True
+    if own != common:
+        return False  # a linked worktree
+
+    def edited(*paths):
+        return bool(git(folder, "status", "--porcelain", "--untracked-files=no", "--", *paths).strip())
+
+    paths = [a for a in rest if not a.startswith("-")]
     if verb == "reset":
-        return "--hard" in rest
+        return ("--hard" in rest or "--merge" in rest) and edited()
     if verb == "clean":
-        return not any(a == "--dry-run" or re.match(r"^-[a-zA-Z]*n", a) for a in rest)
+        short = "".join(a[1:] for a in rest if re.match(r"^-[a-zA-Z]", a))
+        if "n" in short or "--dry-run" in rest:
+            return False
+        return bool(git(folder, "clean", "-nd" + "".join(set(short) & set("xX")), "--", *paths).strip())
     if verb == "stash":
-        return not rest or rest[0] not in ("list", "show", "apply", "create")
+        return rest[:1] not in (["list"], ["show"], ["apply"], ["create"]) and edited()
+    if verb == "switch" or verb == "checkout" and ("-f" in rest or "--force" in rest):
+        return any(a in ("-f", "--force", "--discard-changes") for a in rest) and edited()
     if verb == "checkout":
-        return whole_tree or "-f" in rest or "--force" in rest
-    if verb == "switch":
-        return any(a in ("-f", "--force", "--discard-changes") for a in rest)
-    if verb == "restore":
-        return whole_tree and not ("--staged" in rest and "--worktree" not in rest)
-    return verb in ("filter-repo", "filter-branch")
+        return not {"-b", "-B", "--orphan"} & set(rest) and bool(paths) and edited(*paths)
+    staged_only = ("--staged" in rest or "-S" in rest) and not {"--worktree", "-W"} & set(rest)
+    return not staged_only and bool(paths) and edited(*paths)
+
+
+def merge_problem(args):
+    """What is wrong with these `gh pr merge` arguments."""
+    flags = {a.split("=")[0] for a in args}
+    short = "".join(a[1:] for a in args if re.match(r"^-[a-z]+$", a))
+    if flags & {"--disable-auto", "--help"}:
+        return None
+    if "--auto" in flags:
+        return "GitHub's auto-merge squashes with the account's own email. Wait for the checks, then: " + MERGE
+    if "--rebase" in flags or "r" in short:
+        return None
+    if ("--squash" in flags or "s" in short) and flags & {"--author-email", "-A"}:
+        return None
+    return ("without --author-email the squash takes the account's own email into public history. Use: " + MERGE +
+            " (an outside contributor's PR: the email their commits carry), or --rebase.")
 
 
 def problem(command, folder):
-    for words in segments(command):
+    if not re.search(r"\b(git|gh|pkill|killall|pgrep)\b", command):
+        return None
+    commands = list(segments(command))
+    kills = any("kill" in words for words in commands)
+    for words in commands:
         name = os.path.basename(words[0])
         if name == "cd" and len(words) > 1:
             folder = os.path.join(folder, os.path.expanduser(words[1]))
-        elif name == "gh" and words[1:3] == ["pr", "merge"]:
-            flags = {w.split("=")[0] for w in words[3:]}
-            if flags & {"--disable-auto", "--help"}:
-                continue
-            if "--auto" in flags:
-                return "GitHub's auto-merge squashes with the account's own email. Wait for the checks, then merge by hand."
-            if not flags & {"--rebase", "-r", "--author-email", "-A"}:
-                return ("a squash without --author-email takes the account's own email into public history. Use: gh pr "
-                        "merge N --squash --author-email 7216340+aglose@users.noreply.github.com (an outside "
-                        "contributor's PR: the email their commits carry), or --rebase.")
-        elif name in ("pkill", "killall"):
-            if re.search(r"apksim|\bjava\b", " ".join(words[1:]), re.I) and "apksim-proxy-watch" not in " ".join(words):
+        elif name == "gh":
+            args, i = [], 1
+            while i < len(words):
+                if words[i] in ("-R", "--repo"):
+                    i += 1
+                else:
+                    args.append(words[i])
+                i += 1
+            if args[:2] == ["pr", "merge"]:
+                reason = merge_problem(args[2:])
+                if reason:
+                    return reason
+        elif name in ("pkill", "killall") or name == "pgrep" and kills:
+            if any(re.search(r"dev\W*apksim|apksim\W+(Main|jar)|^(apksim|java)$", w, re.I) for w in words[1:]):
                 return ("this also matches the owner's own instance and the standbys. Quit yours with "
                         "scripts/drive.py PORT quit, standbys with ./apksim --stop-standbys.")
         elif name == "git":
@@ -99,23 +167,24 @@ def problem(command, folder):
                     args = args[2:]
                 else:
                     args = args[1:]
-            if args and discards(args) and shared_with_edits(where):
-                return ("this is the shared main checkout and it has uncommitted edits, maybe another session's. Work in "
-                        "a worktree (git worktree add DIR -b topic origin/main), or ask the user.")
+            if args and loses_work(args, where):
+                return ("this would throw away work that may be another session's: the main checkout and the stash list "
+                        "are shared. Work in a worktree (git worktree add DIR -b topic origin/main), or ask the user.")
     return None
 
 
 try:
     event = json.load(sys.stdin)
     given = event.get("tool_input") or {}
-    if str(event.get("tool_name") or "").endswith("__pull_request_merge"):
-        reason = None if given.get("method") == "rebase" and not given.get("auto") else (
-            "this tool cannot set a squash's author email, so GitHub takes the account's own into public history. Use: gh "
-            "pr merge N --squash --author-email 7216340+aglose@users.noreply.github.com, or method rebase without auto.")
+    if str(event.get("tool_name") or "").startswith("mcp__"):
+        method = given.get("method") or given.get("merge_method")
+        reason = None if method == "rebase" and not given.get("auto") else (
+            "this tool cannot set a squash's author email, so GitHub takes the account's own into public history. Use: " +
+            MERGE + ", or method rebase without auto.")
     else:
         reason = problem(given.get("command") or "", event.get("cwd") or os.getcwd())
 except (ValueError, OSError, subprocess.SubprocessError):
-    sys.exit(0)  # not a command this can read: the rules in AGENTS.md still stand
+    sys.exit(0)  # nothing this can read: the rules in AGENTS.md still stand
 if reason:
     print("Blocked by .claude/hooks/guard-command.py: " + reason, file=sys.stderr)
     sys.exit(2)

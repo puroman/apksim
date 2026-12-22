@@ -8,7 +8,8 @@ This file is loaded into every session, so it holds only what every session need
 subsystem works, why, and what was measured is in `docs/internals/*.md` (index below), which nothing loads by itself:
 read an area's file before changing or debugging it. The short rules that apply only to some folders are in
 `.claude/rules/`: Claude Code loads each one with the files it is about; other agents, read `runtime.md` before editing
-`runtime/`, `native.md` before `native/`, and `checks.md` before `scripts/`, `.github/`, `docs/` or `website/`.
+`runtime/`, `native.md` before `native/`, and `checks.md` before the launcher (`apksim`), `scripts/`,
+`.github/`, `docker/`, `docs/` or `website/`.
 
 ## Owner's goals (in order asked)
 1. Launch as fast as possible: done, and CI's `startup-gate` holds it (docs/startup-gate.md).
@@ -116,20 +117,23 @@ owner asks.
 - **A fix for a user's report fixes the class, not the call that was reported:** the PR's "Siblings" section gives the
   command that lists the others of the same kind and says what became of each (fixed, or an issue number).
 - `.claude/hooks/guard-command.py` refuses the slips above that cannot be taken back (a squash without an author email,
-  discarding uncommitted work in the shared folder) and `pkill` on apksim's JVMs. If it stops you, do what its message
+  discarding uncommitted work in the shared folder or a stash) and `pkill` on apksim's JVMs. If it stops you, do what its message
   says rather than rewording the command.
 
 ## Rules for every session
 - Do not `pkill -f dev.apksim.Main`: the owner may have their own instance open (for example, logged in to their app),
   and standbys match it too. Quit your instances with `drive.py PORT quit`, standbys with `./apksim --stop-standbys`.
-- Do not type or paste the owner's real passwords; they sign in themselves (Cmd+V in the window pastes the clipboard).
+- Do not type or paste the owner's real passwords; they sign in themselves (Cmd+V in the window pastes the
+  clipboard; 1Password fills in only Chrome).
   Do not read, print or edit `work/autofill/<package>.properties`, the owner's saved sign-in: what a tool prints stays in
   the transcript. If it is missing, ask the owner.
 - `work/` is not source: jars, dylibs, fonts, `apksim.jar`, the AOT cache, app data. A new worktree needs its own: clone
   `work/lib`, `work/media` and `work/runtime` (`cp -Rc`, which costs no space) from a checkout as recent as `origin/main`
   (compare the `android-all` jar with what `scripts/setup.sh` expects; the main checkout can be many releases behind), and
   run `scripts/build-native.sh` when `native/` differs. A link breaks when the other worktree is removed, and building
-  into a linked runtime changes everybody's.
+  into a linked runtime changes everybody's. A worktree cut before a history rewrite shares no history with main (check
+  `git log origin/main`): rebuild the change on main rather than pushing it.
+- `scripts/build.sh` fails on compile errors and leaves the old jar in place: check its output before trusting a run.
 - Measurements are noisy on a busy Mac: use interleaved A/B runs, not one-offs, and run each APK once first after a
   translator or class-cache change (launch.md "Rules").
 - zsh is the shell: `==` and unquoted globs (`--include=*.kt`) break one-liners. Quote them, or use bash or python.

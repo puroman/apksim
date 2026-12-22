@@ -27,8 +27,8 @@ git show origin/main:.claude/skills/release/SKILL.md | diff "${CLAUDE_SKILL_DIR}
 gh pr list --state open --limit 200 --json number,title,headRefName,isDraft,mergeable,statusCheckRollup,reviewDecision
 git tag --sort=-v:refname | head -3
 ```
-Note the last tag and the open PRs. Skip drafts, and PRs by somebody who is not a collaborator that no collaborator has
-approved (do not approve them yourself); list both in the report.
+Note the last tag and the open PRs. Skip drafts, and PRs whose `outside-approval` status has not passed (somebody
+outside the project wrote them and no collaborator approved; do not approve them yourself); list both in the report.
 
 ## 2. Merge open PRs
 Oldest number first (a PR cut from another's branch merges after its parent). For each non-draft PR:

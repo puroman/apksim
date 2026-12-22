@@ -1,6 +1,7 @@
 ---
 paths:
   - "native/**"
+  - "runtime/src/main/java/dev/apksim/ElfLoader.java"
   - "scripts/native-*"
   - "testapks/loader-fixture/**"
 ---

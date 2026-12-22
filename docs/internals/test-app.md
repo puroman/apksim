@@ -19,7 +19,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   adaptive (material3-adaptive window size classes): below 600 dp of width a short navigation bar and a list, from
   600 dp a navigation rail and a grid; the top bar shows the class and window size in dp ("compact 411×891"), which
   `nodes` reads; Settings shows the wall clock in the locale's format. Scripts tap the tabs and the FAB by
-  coordinate ("Everyday commands"): keep four equal navigation items and a FAB that covers 733,1533 on the phone.
+  coordinate (AGENTS.md "Commands"): keep four equal navigation items and a FAB that covers 733,1533 on the phone.
   Its build needs AGP 9.1 and compile SDK 37 (Compose 1.12, which material3 1.5.0 brings); targetSdk stays 36. `apksim://stack` opens `SecondActivity` (plain views, a
 colour and tap count per level) over what is running, and its "Deeper" stacks another, for stack checks;
 `apksim-qa://home|item|late` opens it through the alias `.QaLinks`, whose filter has DEFAULT without BROWSABLE, `apksim-qa://web` with both,

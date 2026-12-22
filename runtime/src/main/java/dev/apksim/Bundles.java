@@ -706,7 +706,7 @@ public final class Bundles {
     List<Win> wins = visibleWindows();
     if (wins.isEmpty()) throw new IllegalStateException("no visible windows");
     Point size = displaySize();
-    // Recycled on failure: pixels are native memory, which HotSpot's GC does not count (AGENTS.md), and a capture that
+    // Recycled on failure: pixels are native memory, which HotSpot's GC does not count (rendering.md), and a capture that
     // throws must not leave a screen's worth behind each time.
     Bitmap out = Bitmap.createBitmap(size.x, size.y, Bitmap.Config.ARGB_8888);
     try {

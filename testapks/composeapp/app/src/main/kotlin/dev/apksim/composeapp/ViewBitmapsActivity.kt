@@ -24,7 +24,7 @@ import android.widget.TextView
 
 /**
  * apksim://bitmaps: framework View drawing of scaled bitmaps, as a large app's full-screen screens do it (apksim's
- * GpuBitmaps, AGENTS.md). A BitmapDrawable background stretched over the whole window, an ImageView (FIT_XY) with a
+ * GpuBitmaps, rendering.md). A BitmapDrawable background stretched over the whole window, an ImageView (FIT_XY) with a
  * translucent gradient image over the bottom, an ImageView (CENTER_CROP, matrix scale 1.5), a custom view drawing
  * through Canvas.drawBitmap(Bitmap, Matrix, Paint), and one redrawing a mutable bitmap it draws scaled (its copy
  * must follow the content). A spinner keeps frames coming; `apksim://bitmaps?animate=0` keeps everything still, for

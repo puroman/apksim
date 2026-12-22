@@ -9,9 +9,10 @@ One run does: merge open PRs, update docs, tag, publish. The owner asked for thi
 step; do not stop to ask between steps. Stop only at a **stop condition** below.
 
 Rules from AGENTS.md apply throughout (read "Git and pull requests" if unsure):
-- `main` changes only through PRs whose `linux-smoke` check passes. Merge with
+- `main` changes only through PRs whose required checks pass. Merge with
   `gh pr merge N --squash --author-email 7216340+aglose@users.noreply.github.com` (`--rebase` for a PR whose commits
-  should stay apart). Never `--auto`, never `--merge`, and never a squash without `--author-email`.
+  should stay apart). No `--auto`, no `--merge` and no squash without `--author-email`: each takes the account's own
+  email into public history. `.claude/hooks/guard-command.py` refuses them.
 - Nothing personal in anything pushed: no names of the owner's apps, employer, servers, package names, hostnames,
   emails (except the noreply one). `scripts/hooks/check-private` enforces it.
 - No AI attribution anywhere: no `Co-Authored-By` trailer, no "Generated with" line in commits, PRs, release notes,
@@ -22,14 +23,17 @@ Rules from AGENTS.md apply throughout (read "Git and pull requests" if unsure):
 ## 1. Survey
 ```bash
 git fetch origin --tags --prune
+git show origin/main:.claude/skills/release/SKILL.md | diff "${CLAUDE_SKILL_DIR}/SKILL.md" -   # a difference: follow main's copy
 gh pr list --state open --limit 200 --json number,title,headRefName,isDraft,mergeable,statusCheckRollup,reviewDecision
 git tag --sort=-v:refname | head -3
 ```
-Note the last tag and the open PRs. Skip drafts (list them in the report).
+Note the last tag and the open PRs. Skip drafts, and PRs by somebody who is not a collaborator that no collaborator has
+approved (do not approve them yourself); list both in the report.
 
 ## 2. Merge open PRs
 Oldest number first (a PR cut from another's branch merges after its parent). For each non-draft PR:
-1. `gh pr checks N`: wait (`gh pr checks N --watch`, run in background if long) until `linux-smoke` passes.
+1. Wait in the foreground until every required check passes (`gh pr checks N --required --watch`, repeated if the call
+   times out). GitHub decides which are required; do not go by one name.
 2. Review it with the `pr-reviewer` agent (Sonnet 5.6; Copilot reviews are off), unless this conversation already ran it
    on the PR's current head. Start the reviews of all PRs at once, in parallel, while you wait for checks. Also read
    any human review comments (`gh pr view N --comments`, `gh api repos/aglose/apksim/pulls/N/comments`). Fix
@@ -65,7 +69,7 @@ origin/main`.
 3. Image tag and version references: `grep -rn "ghcr.io/aglose/apksim:" README.md website docs packaging` and update
    to the new version where they name the latest release.
 4. Run `scripts/hooks/check-private --staged` on the staged change, commit (no trailer), push, open a PR (title like
-   "Docs for VERSION: ...", no "Generated with" line), wait for `linux-smoke`, merge as in step 2. An existing open
+   "Docs for VERSION: ...", no "Generated with" line), wait for its required checks, merge as in step 2. An existing open
    docs PR for this release (e.g. `docs-0.19.0`) is merged in step 2 instead; do not duplicate it.
 
 ## 5. Tag and let CI make the draft
@@ -97,7 +101,7 @@ If promotion fails, the warning is "Promotion failed. Building from the tag inst
 for all image checks and the same notarization job. After promotion succeeds, failures in signing, drafting
 or image tagging stop the run. For a temporary signing service failure, check the Apple submission ID and
 that no release exists before retrying failed jobs. A retry of the signing job submits a new build.
-**Never end the turn before the draft is published.** A background wait ends the turn, and the draft then sits
+**Do not end the turn before the draft is published.** A background wait ends the turn, and the draft then sits
 unpublished until the owner prompts again. Steps 5-7 (publish, tap and `:latest` checks, worktree removal, report) all
 happen in the same turn as the merges.
 **Stop** if the run fails before the draft: show the failing job's log tail (`gh run view RUN_ID --log-failed | tail -60`), fix on a

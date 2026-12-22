@@ -55,10 +55,13 @@ with tempfile.TemporaryDirectory() as tmp:
                     "# merge it now that it's green\ngh pr merge 7 --squash", "for n in 1 2; do gh pr merge $n --squash; done",
                     "timeout 60 gh pr merge 7 --squash", "echo 'unclosed' && gh pr merge 7 -s; echo \"it's",
                     "pkill -f dev.apksim.Main", "sudo pkill -f dev.apksim", "sleep 1; killall java",
-                    "kill $(pgrep -f dev.apksim.Main)", "pgrep -f dev.apksim.Main | xargs kill",
+                    "kill $(pgrep -f dev.apksim.Main)", "kill \"$(pgrep -f dev.apksim.Main)\"", "pkill -f 'java.*apksim'",
+                    "pkill -f 'apksim.*headless'", "pkill -f './apksim --headless'", "pgrep -f dev.apksim.Main | xargs kill",
                     "git reset --hard origin/main", "git -C . reset --hard", "git reset --merge", "git stash",
                     "git stash  # don't lose it", "git stash -u && ls", "git clean -fd", "git checkout -- .",
-                    "git checkout .", "git checkout -- f", "git checkout HEAD -- f", "git restore f", "git restore .",
+                    "git checkout .", "git checkout -- f", "git checkout HEAD -- f", "git restore f", "git checkout -- f > /dev/null",
+                    "git restore . 2> /tmp/e", "git clean -fd > /dev/null 2>&1", "git clean -fd -e keep.txt", "git stash &>/dev/null",
+                    "git restore .",
                     "git switch -f main", "if true; then git reset --hard; fi", "{ git stash; }",
                     "git filter-repo --path x", "git stash drop"):
         check(True, command, shared)
@@ -69,7 +72,8 @@ with tempfile.TemporaryDirectory() as tmp:
         check(True, given, shared)
 
     for command in (good, f"gh pr merge 7 --squash --author-email={MAIL}", f"gh pr merge 7 --squash 2>&1 --author-email {MAIL}",
-                    "gh pr merge 7 --rebase", "gh pr merge 7 -dr", "gh pr merge 7 --disable-auto", "gh pr view 7",
+                    "gh pr merge 7 --rebase", "gh pr merge 7 -dr", f"gh pr merge 7 -sdA {MAIL}",
+                    "kill 1 && pgrep -fl dev.apksim.Main", "git status > /dev/null; git clean -fd -e untracked", "gh pr merge 7 --disable-auto", "gh pr view 7",
                     "pkill -f my-server", "pkill -f $HOME/apksim/work/mock-server.py", "pgrep -f dev.apksim.Main",
                     "git status  # (git stash would be wrong)", "git stash list", "git clean -nd", "git restore --staged .",
                     "git checkout -- g", "git checkout topic", "git checkout -b f", "git reset HEAD f",
@@ -86,6 +90,13 @@ with tempfile.TemporaryDirectory() as tmp:
     check(False, "git reset --hard", clean)
     check(False, "git clean -fd", clean)
     check(True, "git clean -fdx", clean)  # the ignored work/ folder
+    check(False, "git clean -fdx -e work", clean)
+    check(True, "git stash -a", clean)
+    check(False, "git stash -u", clean)
+    with open(os.path.join(clean, "new"), "w") as f:
+        f.write("b")
+    check(True, "git stash -u", clean)
+    check(False, "git stash", clean)
     check(False, "git stash clear", clean)
 
 if failed:

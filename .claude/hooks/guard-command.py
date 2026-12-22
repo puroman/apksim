@@ -23,9 +23,17 @@ PREFIXES = {"do", "then", "else", "elif", "if", "while", "until", "{", "!", "tim
 
 
 def segments(command):
-    """The simple commands of a shell text as word lists, without heredoc bodies, comments and redirections' `&`."""
+    """The simple commands of a shell text as word lists, without heredoc bodies, comments and redirections."""
     command = re.sub(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?^\s*\2\s*$", r"\3", command, flags=re.S | re.M)
-    out, words, word, quote, i = [], [], None, None, 0
+    out, words, word, quote, target, i = [], [], None, None, False, 0
+
+    def end_word():
+        nonlocal word, target
+        if word is not None:
+            if not target:
+                words.append(word)
+            word, target = None, False
+
     while i < len(command):
         c = command[i]
         if quote:
@@ -46,16 +54,24 @@ def segments(command):
             end = command.find("\n", i)
             i = len(command) if end < 0 else end
             continue
-        elif c in ";|()`\n" or c == "&" and ">" not in (command[i - 1:i], command[i + 1:i + 2]):
-            words, word = words + ([word] if word is not None else []), None
+        elif c in "<>" or command.startswith("&>", i):
+            if word is not None and word.isdigit():
+                word = None  # the 2 of 2>
+            end_word()
+            while i + 1 < len(command) and command[i + 1] in "<>&|":
+                i += 1
+            target = True
+        elif c in ";|()`&\n":
+            end_word()
             out.append(words)
-            words = []
+            words, target = [], False
         elif c.isspace():
-            words, word = words + ([word] if word is not None else []), None
+            end_word()
         else:
             word = (word or "") + c
         i += 1
-    out.append(words + ([word] if word is not None else []))
+    end_word()
+    out.append(words)
     for words in out:
         while words:
             if words[0] == "timeout":
@@ -69,9 +85,9 @@ def segments(command):
                 break
 
 
-def git(folder, *args):
+def git(folder, *args, failed=""):
     result = subprocess.run(["git", "-C", folder, *args], capture_output=True, text=True, timeout=10)
-    return result.stdout if result.returncode == 0 else ""
+    return result.stdout if result.returncode == 0 else failed
 
 
 def git_dirs(folder):
@@ -96,19 +112,25 @@ def loses_work(args, folder):
     if own != common:
         return False  # a linked worktree
 
-    def edited(*paths):
-        return bool(git(folder, "status", "--porcelain", "--untracked-files=no", "--", *paths).strip())
+    def edited(*paths, untracked="no"):  # a question git cannot answer counts as yes
+        return bool(git(folder, "status", "--porcelain", "--untracked-files=" + untracked, "--", *paths, failed="?").strip())
 
     paths = [a for a in rest if not a.startswith("-")]
     if verb == "reset":
         return ("--hard" in rest or "--merge" in rest) and edited()
     if verb == "clean":
-        short = "".join(a[1:] for a in rest if re.match(r"^-[a-zA-Z]", a))
-        if "n" in short or "--dry-run" in rest:
+        if "--dry-run" in rest or any(re.match(r"^-[a-df-zA-Z]*n", a) for a in rest):
             return False
-        return bool(git(folder, "clean", "-nd" + "".join(set(short) & set("xX")), "--", *paths).strip())
+        ask = [a for a in rest if a not in ("--force", "--interactive", "--quiet")]
+        ask = [re.sub(r"[fiq]", "", a) if re.match(r"^-[dfiqxX]+$", a) else a for a in ask]
+        return bool(git(folder, "clean", "-n", *[a for a in ask if a != "-"], failed="?").strip())
     if verb == "stash":
-        return rest[:1] not in (["list"], ["show"], ["apply"], ["create"]) and edited()
+        if rest[:1] in (["list"], ["show"], ["apply"], ["create"]):
+            return False
+        short = "".join(a[1:] for a in rest if re.match(r"^-[a-zA-Z]+$", a))
+        if "a" in short or "--all" in rest:
+            return True  # takes the ignored work/ folder away too
+        return edited(untracked="normal" if "u" in short or "--include-untracked" in rest else "no")
     if verb == "switch" or verb == "checkout" and ("-f" in rest or "--force" in rest):
         return any(a in ("-f", "--force", "--discard-changes") for a in rest) and edited()
     if verb == "checkout":
@@ -120,14 +142,14 @@ def loses_work(args, folder):
 def merge_problem(args):
     """What is wrong with these `gh pr merge` arguments."""
     flags = {a.split("=")[0] for a in args}
-    short = "".join(a[1:] for a in args if re.match(r"^-[a-z]+$", a))
+    short = "".join(a[1:] for a in args if re.match(r"^-[a-zA-Z]+$", a))
     if flags & {"--disable-auto", "--help"}:
         return None
     if "--auto" in flags:
         return "GitHub's auto-merge squashes with the account's own email. Wait for the checks, then: " + MERGE
     if "--rebase" in flags or "r" in short:
         return None
-    if ("--squash" in flags or "s" in short) and flags & {"--author-email", "-A"}:
+    if ("--squash" in flags or "s" in short) and ("--author-email" in flags or "A" in short):
         return None
     return ("without --author-email the squash takes the account's own email into public history. Use: " + MERGE +
             " (an outside contributor's PR: the email their commits carry), or --rebase.")
@@ -137,7 +159,8 @@ def problem(command, folder):
     if not re.search(r"\b(git|gh|pkill|killall|pgrep)\b", command):
         return None
     commands = list(segments(command))
-    kills = any("kill" in words for words in commands)
+    # pgrep only counts when its answer goes to kill.
+    feeds = re.search(r"kill\b[^;&|\n]*(\$\(|`)\s*pgrep\b|\bpgrep\b[^;&\n]*\|[^;&|\n]*\bxargs\b[^;&|\n]*\bkill\b", command)
     for words in commands:
         name = os.path.basename(words[0])
         if name == "cd" and len(words) > 1:
@@ -154,8 +177,9 @@ def problem(command, folder):
                 reason = merge_problem(args[2:])
                 if reason:
                     return reason
-        elif name in ("pkill", "killall") or name == "pgrep" and kills:
-            if any(re.search(r"dev\W*apksim|apksim\W+(Main|jar)|^(apksim|java)$", w, re.I) for w in words[1:]):
+        elif name in ("pkill", "killall") or feeds and name in ("pgrep", "kill"):
+            if any(re.search(r"dev\W*apksim|java\b.*apksim|apksim(\W+(Main|jar)|\.\*| --)|(^|/)(apksim|java)$|pgrep.*apksim",
+                             w, re.I) for w in words[1:]):
                 return ("this also matches the owner's own instance and the standbys. Quit yours with "
                         "scripts/drive.py PORT quit, standbys with ./apksim --stop-standbys.")
         elif name == "git":

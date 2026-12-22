@@ -14,6 +14,22 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   library is out, makes a later launch one stat (extracting cost the test app's cold launch 2-4 ms on the main thread);
   a library missing from a marked folder is extracted again, once a process. `System.mapLibraryName` in app code is
   `Natives.mapLibraryName`, `libNAME.so` as on Android (the JDK's gives `libNAME.dylib`; SoLoader looked for that).
+- **Where an import is looked up** (`import_scope`, `resolve` in `elfloader.c`): as bionic does it, in the global group (the libraries
+  loaded so far that were linked with `-z global`, DF_1_GLOBAL, the oldest first), then in the local group of the library whose load brought this one (it and its DT_NEEDED
+  libraries, theirs and so on, breadth first; its own group when the app loads it itself), then in the shim. A load ends at the loader's own libraries, as at a
+  namespace's: one of the app's that a plugin's library needs is looked up for as if the app had loaded it, and gets nothing of the plugin's. Before, the newest definition in any loaded library won: a Swift library asks for jemalloc's `sdallocx` with a weak
+  import, React Native's `libreactnative.so`, which it does not need, has a variable of that name, and the call jumped into its .bss (SIGBUS).
+  So a weak import that the group and the shim lack is NULL, as in bionic. Bionic refuses a library with any other such import; here it
+  is still bound to what the app's other libraries have by that name (a variable too, when nothing says it is called), and else to a stub. What the library calls
+  (its `R_JUMP_SLOT`s, `note_calls`) is never bound to a variable, and neither is its address, which is how it asks whether to call. Bionic's lookup
+  does not ask for a symbol's type (`is_symbol_global_and_defined`), so there both are bound and the call jumps into the data. The same for an import whose type is a function's, which the linker writes when it saw the definition. This is all that is promised: a library that
+  only takes the address, to call through a pointer, of a name its linker did not see (`NOTYPE`) can still get a variable's, as in bionic. The file has the same relocation
+  and symbol for a weak variable, which has to be found. The app that showed this has such a variable in its group here, as `libappmodules.so` needs both libraries.
+  What is said of bionic here was read in its linker's source, not run on a device. Different from it: a reference to a symbol the library itself defines is always its own (bionic lets the group's earlier
+  libraries take it), the system's libraries come after the whole group and not at their place in it, libraries of the group that load later than this one are
+  not seen (loading is one by one; bionic maps them all first), and `dlsym(RTLD_DEFAULT)` still searches every
+  library. `scopefixture.c` / `NativeLoaderTest.importsAreLookedUpInWhatTheLibraryNeeds`, `aCallIsNeverBoundToAVariable`,
+  `anAddressAloneMayBeAVariables`, `DexLoadingTest.anAppsLibraryAPluginNeedsIsNotGivenThePlugins`.
 - **Libraries of a loader the app made** (a `DexClassLoader`'s library path, "Code loaded at run time" in
   translator-and-caches.md): each such loader has a number (`ElfLoader.SPACES`, `Module.space`; 0 is the app's own), as
   Android's linker keeps a namespace for each. Its libraries are told apart by file and not by name, so a plugin may

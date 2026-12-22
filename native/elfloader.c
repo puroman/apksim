@@ -85,6 +85,7 @@ uintptr_t elf_arena_lo, elf_arena_hi;
 static uintptr_t arena_next;
 
 static Module *modules;
+static Module *loading;  // those whose DT_NEEDED libraries are being loaded, the innermost first (by next, until they are in the list)
 #if !defined(PTHREAD_RECURSIVE_MUTEX_INITIALIZER) && defined(PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP)
 #define PTHREAD_RECURSIVE_MUTEX_INITIALIZER PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP
 #endif
@@ -195,10 +196,13 @@ static Module *loaded_in(uint64_t space, const char *basename) {
   return NULL;
 }
 
-// The library a DT_NEEDED name of m's means: its own loader's, else the app's.
+// The library a DT_NEEDED name of m's means: its own loader's, else the app's; one that is being loaded counts too.
 static Module *needed_by(const Module *m, const char *name) {
-  Module *d = m->space ? loaded_in(m->space, name) : NULL;
-  return d ? d : loaded_in(0, name);
+  for (uint64_t space = m->space;; space = 0) {
+    Module *d = loaded_in(space, name);
+    for (Module *l = loading; l && !d; l = l->next) if (l->space == space && !strcmp(l->name, name)) d = l;
+    if (d || !space) return d;
+  }
 }
 
 static int local_group(Module *root, Module **group, int max) {
@@ -287,15 +291,76 @@ void *elf_find_visible(Module *from, const char *name) {
   return elf_find_global(name);
 }
 
-/** Resolves an import: other loaded libraries, then the C library shim, then the host. */
-static void *resolve(Module *self, const Sym *sym, int is_call) {
+// The libraries [self]'s imports are looked up in, as in bionic (find_libraries): the global group, the oldest first, then
+// the local group of the library whose load brought it here (the one that was asked for and all it needs, breadth
+// first), or its own when it was asked for itself. A load goes no further up than its own loader's libraries: one of
+// the app's that a plugin's needs is the root of its own group, and finds nothing of the plugin's. Those of the group that
+// are not relocated yet, which a device has by now, are left out: loading here goes library by library, and one that
+// then fails is unmapped.
+static void import_scope(Module *self) {
+  Module *root = self, *group[GROUP_MAX];
+  for (Module *l = loading; l && l->space == self->space; l = l->next) root = l;
+  int n = local_group(root, group, GROUP_MAX), kept = 0;
+  for (Module *m = modules; m; m = m->next) kept += m->global && m->space == self->space;
+  self->scope_count = 0;
+  if (!(self->scope = malloc((size_t)(kept + n) * sizeof *group))) return;
+  int at = kept;
+  for (Module *m = modules; m; m = m->next) if (m->global && m->space == self->space) self->scope[--at] = m;
+  for (int i = 0; i < n; i++) {
+    int busy = 0;
+    for (Module *l = loading; l && !busy; l = l->next) busy = l == group[i];
+    if (!busy) self->scope[kept++] = group[i];
+  }
+  self->scope_count = kept;
+}
+
+/**
+ * Notes the symbols that [plt] ([n] relocations) calls. None of them is bound to a variable, nor is its address: a library
+ * asks for the address (R_GLOB_DAT) to know whether it can call, so the two have to agree. A name of which it takes only
+ * the address (a call through a pointer) is not among them: nothing tells it from a variable's.
+ */
+static void note_calls(Module *m, const Rela *plt, size_t n) {
+  uint32_t count = 0;
+  for (size_t i = 0; i < n; i++) {
+    uint32_t s = (uint32_t)(plt[i].info >> 32);
+    if ((uint32_t)plt[i].info == R_JUMP_SLOT && s >= count) count = s + 1;
+  }
+  if (!count || !(m->called = calloc(count, 1))) return;
+  m->called_count = count;
+  for (size_t i = 0; i < n; i++) {
+    if ((uint32_t)plt[i].info == R_JUMP_SLOT) m->called[plt[i].info >> 32] = 1;
+  }
+}
+
+/** What [name] is in [m] for an import; a [call] takes no variable of that name. */
+static void *import_from(Module *m, const char *name, int call) {
+  enum { STT_OBJECT = 1, STT_COMMON = 5, STT_TLS = 6 };
+  const Sym *s = find_sym(m, name);
+  int type = s ? s->info & 15 : 0;
+  if (!s || (call && (type == STT_OBJECT || type == STT_COMMON || type == STT_TLS))) return NULL;
+  return (void *)symbol_address(m, s);
+}
+
+/**
+ * Resolves an import, as bionic does: in the libraries of its scope, then the C library shim, then the host. A weak one
+ * that is in none of them is NULL: a library asks that way whether the process has a function, and must not be told of
+ * another library's by that name. For any other a device refuses to load the library; here it gets what one of the
+ * app's other libraries has by that name (no variable for a call), and else a stub.
+ */
+static void *resolve(Module *self, const Sym *sym) {
   const char *name = self->strtab + sym->name;
   if (sym->shndx != 0) return (void *)symbol_address(self, sym);
-  void *p = elf_find_visible(self, name);
+  size_t index = (size_t)(sym - (const Sym *)self->symtab);
+  // The import has a type when the linker saw a definition, and none when it did not.
+  int is_call = (sym->info & 15) == 2 /* STT_FUNC */ || (index < self->called_count && self->called[index]);
+  void *p = NULL;
+  for (int i = 0; i < self->scope_count && !p; i++) p = import_from(self->scope[i], name, is_call);
   if (p) return p;
   p = bionic_lookup(name);
   if (p) return p;
   int weak = (sym->info >> 4) == 2;
+  for (Module *m = weak ? NULL : modules; m && !p; m = m->next) if (!m->space) p = import_from(m, name, is_call);
+  if (p) return p;
   // The GLES library's: called through the stub, which loads it at the first call.
   if (nativegl_binds(name)) return weak ? gles_symbol(name) : missing_stub(name);
   if (weak) return NULL;
@@ -348,7 +413,7 @@ static void apply_rela(Module *m, const Rela *r) {
     case R_ABS64:
     case R_GLOB_DAT:
     case R_JUMP_SLOT: {
-      void *t = resolve(m, sym, type == R_JUMP_SLOT);
+      void *t = resolve(m, sym);
       *where = t ? (uint64_t)t + r->addend : 0;
       break;
     }
@@ -1276,6 +1341,7 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
       case DT_RELRSZ: case DT_ANDROID_RELRSZ: relrsz = e[1]; break;
       case DT_ANDROID_RELA: arela = e[1]; break;
       case DT_ANDROID_RELASZ: arelasz = e[1]; break;
+      case 0x6ffffffb: /* DT_FLAGS_1 */ m->global = (e[1] & 2 /* DF_1_GLOBAL */) != 0; break;
       case DT_INIT: init = e[1]; break;
       case DT_INIT_ARRAY: inita = e[1]; break;
       case DT_INIT_ARRAYSZ: initasz = e[1]; break;
@@ -1289,6 +1355,8 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
     }
   }
   // Dependencies first: their symbols must be visible to our relocations.
+  m->next = loading;
+  loading = m;
   for (const uint64_t *e = d; e[0] != DT_NULL; e += 2) {
     if (e[0] != DT_NEEDED) continue;
     const char *dep = m->strtab + e[1];
@@ -1323,11 +1391,13 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
     }
   dep_failed:
     // A required dependency failed. Leave err intact for the caller.
+    loading = m->next;
     munmap(file, st.st_size);
     free_module(m);
     release_range(base, total, page);
     goto done;
   }
+  loading = m->next;
   m->next = modules;
   modules = m;
   // For the crash summary (apksim --crash-summary): a library's addresses are anonymous mappings to the JVM's report, so
@@ -1345,10 +1415,15 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
     }
   }
 
+  import_scope(m);
+  note_calls(m, (const Rela *)at(m, base + jmprel), pltsz / sizeof(Rela));
   if (relr) apply_relr(m, (const uint64_t *)at(m, base + relr), relrsz);
   if (arela) apply_android_rela(m, (const uint8_t *)at(m, base + arela), arelasz);
   for (size_t i = 0; i < relasz / sizeof(Rela); i++) apply_rela(m, (const Rela *)at(m, base + rela) + i);
   for (size_t i = 0; i < pltsz / sizeof(Rela); i++) apply_rela(m, (const Rela *)at(m, base + jmprel) + i);
+  free(m->scope);
+  free(m->called);
+  m->scope = NULL, m->scope_count = 0, m->called = NULL, m->called_count = 0;
   // One line per library: a call to one of these says which function, but a library that only dies later in its own
   // code (a function it expected, a NULL it dereferences) is explained by this line (issue 523).
   if (m->missing_count) {
@@ -1437,6 +1512,9 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
   }
   munmap(file, st.st_size);
 
+  // What these open (dlopen) is a load of its own, not a part of the one that brought this library.
+  Module *outer = loading;
+  loading = NULL;
   if (init) ((void (*)(int, char **, char **))(base + init))(0, NULL, NULL);
   if (inita) {
     void (**fn)(int, char **, char **) = (void *)at(m, base + inita);
@@ -1444,6 +1522,7 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
       if (fn[i] && (uintptr_t)fn[i] != (uintptr_t)-1) fn[i](0, NULL, NULL);
     }
   }
+  loading = outer;
   result = m;
 done:
   pthread_mutex_unlock(&load_lock);

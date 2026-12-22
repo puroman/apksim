@@ -10,6 +10,29 @@ NDK="${ANDROID_NDK_HOME:-$( (ls -d "$SDK"/ndk/* 2>/dev/null || true) | sort -V |
 BIN="$(ls -d "$NDK"/toolchains/llvm/prebuilt/*/bin | head -1)"
 OUT="$HERE/../composeapp/app/src/main/jniLibs"
 PLUGIN_OUT="$HERE/../composeapp/plugin/src/main/jniLibs"
+# Which libraries an import is looked up in (scopefixture.c): libscope{needed,global,other,user,loose,late}.so of the app and
+# libscope{other,plugin}.so of the :plugin module, for one ABI ($1) and its clang target ($2).
+scope_libraries() {
+  local linked; linked="$(mktemp -d)"
+  scope() {  # FOLDER NAME PART [linker options]
+    local file="$1/libscope$2.so" name="$2" part="$3"; shift 3
+    "$BIN/clang" --target="$SCOPE_TARGET" -O2 -fPIC -shared -Wall -Werror "-D$part" -Wl,-z,max-page-size=16384 -Wl,--build-id=none \
+      -Wl,-soname,"libscope$name.so" -o "$file" "$HERE/scopefixture.c" "$@"
+    "$BIN/llvm-strip" --strip-unneeded "$file"
+  }
+  local SCOPE_TARGET="$2" app="$OUT/$1" plugin="$PLUGIN_OUT/$1"
+  mkdir -p "$app" "$plugin"
+  scope "$app" needed NEEDED
+  scope "$app" global GLOBAL -Wl,-z,global
+  scope "$app" other OTHER
+  scope "$app" user USER -L"$app" -lscopeneeded
+  scope "$linked" other OTHER_AS_LINKED
+  scope "$app" loose LOOSE -L"$linked" -lscopeother
+  scope "$app" late LATE
+  scope "$plugin" other OTHER
+  scope "$plugin" plugin PLUGIN -Wl,--no-as-needed -L"$plugin" -lscopeother -L"$app" -lscopelate
+  rm -r "$linked"
+}
 # Whether the last 16 KB page of a library's code also holds the start of its first writable segment.
 shares_page() {
   local end=0 rw=0 type off va pa fsz msz f1 f2
@@ -23,6 +46,7 @@ shares_page() {
 for pair in arm64-v8a:aarch64 x86_64:x86_64; do
   abi="${pair%%:*}" arch="${pair##*:}"
   mkdir -p "$OUT/$abi"
+  scope_libraries "$abi" "$arch-linux-android29"
   # 16 KB pages: macOS refuses 4 KB-aligned libraries (no W+X pages). No debug info, so no build paths inside.
   "$BIN/clang" --target="$arch-linux-android29" -O2 -fPIC -shared -fstack-protector-all -Wall -Werror \
     -Wl,-z,max-page-size=16384 -Wl,--build-id=none -o "$OUT/$abi/libloaderfixture.so" "$HERE/loaderfixture.c" "$HERE/libcfixture.c" "$HERE/hostfixture.c" "$HERE/processorfixture.c" -lz -landroid -lGLESv2 -llog

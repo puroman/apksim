@@ -64,6 +64,11 @@ typedef struct Module {
   char missing_names[400];
   int refused_count;  // those of them the host has, but not as Android's (the census)
   char refused_names[200];
+  int global;  // of the global group, whose symbols every library after it finds first (DF_1_GLOBAL)
+  struct Module **scope;  // while it is relocated: the libraries its imports are looked up in, in order (import_scope)
+  int scope_count;
+  uint8_t *called;  // while it is relocated: by symbol, whether the library calls it (it has an R_JUMP_SLOT)
+  uint32_t called_count;
   char **missing_seen;  // every distinct name, to count each once
   int missing_cap;
   // JNI_OnLoad has run: at the app's first System.load/loadLibrary of this library, as ART runs it, whether or not

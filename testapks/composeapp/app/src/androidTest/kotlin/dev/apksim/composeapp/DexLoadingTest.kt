@@ -593,6 +593,20 @@ class DexLoadingTest {
     System.loadLibrary("onloadgrand")
   }
 
+  /**
+   * A plugin's library needs one of the app's that nobody has loaded: that one is the app's as ever, and finds nothing of the plugin's.
+   * Here only: on a device the plugin's namespace may not reach the app's libraries at all (not checked on one).
+   */
+  @Test
+  fun anAppsLibraryAPluginNeedsIsNotGivenThePlugins() {
+    assumeTrue(System.getProperties().stringPropertyNames().any { it.startsWith("apksim.") })
+    val natives = native(DexClassLoader(pluginApk().path, null, pluginLibraries("scope").path, host))
+    load(natives, "scopeplugin")
+    assertEquals(999, natives.getMethod("scope").invoke(null))
+    ScopeFixture.loadLate()
+    assertFalse(ScopeFixture.lateFindsThePlugins())
+  }
+
   @Test
   fun aLibraryInsideTheApkIsLoaded() {
     val apk = pluginApk("inside.apk")

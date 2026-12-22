@@ -39,4 +39,7 @@ public final class PluginNative {
   static void loading() {
     if (whileLoading != null) whileLoading.run();
   }
+
+  /** libscopeplugin.so's: the answer of the plugin's own libscopeother.so. */
+  public static native int scope();
 }

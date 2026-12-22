@@ -154,6 +154,32 @@ class NativeLoaderTest {
     assertEquals("ok", LoaderFixture.check("rtldNext"))
   }
 
+  // An import is the library's own, or that of one it needs, directly or not: never that of a library the app loaded
+  // beside it (apksim took the newest definition in any library, a variable for a function among them).
+  @Test fun importsAreLookedUpInWhatTheLibraryNeeds() {
+    ScopeFixture.load()
+    assertEquals("ok", ScopeFixture.check())
+  }
+
+  // A function's name may be a variable's in a library that is needed (folly's pointers named as jemalloc's functions):
+  // neither the call nor the question whether the function is there finds it. A device would jump into the variable.
+  @Test fun aCallIsNeverBoundToAVariable() {
+    assumeTrue(System.getProperties().stringPropertyNames().any { it.startsWith("apksim.") })
+    ScopeFixture.load()
+    ScopeFixture.loadLoose()
+    assertEquals(-1, ScopeFixture.callWhatIsData())
+    // Only its address is asked for, but the import says it is a function's.
+    assertFalse(ScopeFixture.hasTyped())
+  }
+
+  // The limit of that: an address of which the file does not say what it is of is a variable's as well as a function's
+  // (the relocations are the same), and has to be found, as on a device.
+  @Test fun anAddressAloneMayBeAVariables() {
+    ScopeFixture.load()
+    ScopeFixture.loadLoose()
+    assertTrue(ScopeFixture.hasShown())
+  }
+
   // SoLoader (React Native) makes a File of ApplicationInfo.nativeLibraryDir (apksim left it null: a
   // NullPointerException in Application.onCreate) and names libraries with System.mapLibraryName (the host's
   // libNAME.dylib here before). A library found there loads by path, as SoLoader loads it.

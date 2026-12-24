@@ -61,6 +61,20 @@ final class HwRenderer {
   private volatile ArrayList<Runnable> inFlightCommits;
   private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
 
+  // Looked up once: by name it was a walk up the window's classes for each, in every frame.
+  private static final java.lang.reflect.Field PRIVATE_FLAGS = viewField("mPrivateFlags");
+  private static final java.lang.reflect.Field RECREATE_DISPLAY_LIST = viewField("mRecreateDisplayList");
+
+  private static java.lang.reflect.Field viewField(String name) {
+    try {
+      java.lang.reflect.Field f = View.class.getDeclaredField(name);
+      f.setAccessible(true);
+      return f;
+    } catch (NoSuchFieldException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
   private static final int PFLAG_DRAWN = 0x20;
   private static final int PFLAG_INVALIDATED = 0x80000000;
 
@@ -151,7 +165,7 @@ final class HwRenderer {
 
   /**
    * Records each drawn window's display list (clearing dirty flags and running Compose's draw phase) without
-   * syncing or rasterizing pixels on HWUI/Metal. Used in headless crawls (`-Dapksim.lazyRaster=true`), where pixels
+   * syncing or rasterizing pixels on HWUI/Metal. Used headless while nothing shows the screen (Host.deferRaster), where pixels
    * are only needed when `shot` runs (which then calls {@link #draw} once).
    */
   void recordOnly(List<View> roots) {
@@ -250,12 +264,16 @@ final class HwRenderer {
     if (root.isHardwareAccelerated()) {
       // As ThreadedRenderer.updateViewTreeDisplayList: the root itself is drawn again only when it was invalidated. No
       // parent answers that for it, and with the flag left on, HWUI took the whole window for damaged in every frame.
-      int flags = ReflectionHelpers.getField(root, "mPrivateFlags");
-      ReflectionHelpers.setField(root, "mRecreateDisplayList", (flags & PFLAG_INVALIDATED) != 0);
-      ReflectionHelpers.setField(root, "mPrivateFlags", (flags | PFLAG_DRAWN) & ~PFLAG_INVALIDATED);
-      RenderNode node = root.updateDisplayListIfDirty();
-      ReflectionHelpers.setField(root, "mRecreateDisplayList", false);
-      return node;
+      try {
+        int flags = PRIVATE_FLAGS.getInt(root);
+        RECREATE_DISPLAY_LIST.setBoolean(root, (flags & PFLAG_INVALIDATED) != 0);
+        PRIVATE_FLAGS.setInt(root, (flags | PFLAG_DRAWN) & ~PFLAG_INVALIDATED);
+        RenderNode node = root.updateDisplayListIfDirty();
+        RECREATE_DISPLAY_LIST.setBoolean(root, false);
+        return node;
+      } catch (IllegalAccessException e) {
+        throw new IllegalStateException(e);
+      }
     }
     RenderNode node = softwareNodes.get(root);
     if (node == null) {

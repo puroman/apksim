@@ -605,7 +605,7 @@ public class TrackedRuntimeShader extends RuntimeShader {
   /**
    * A window's display list is about to be recorded: its draw sites use their slots again. Per recording, not per
    * frame, since a window can be recorded several times before a frame shows it (`fast-drag`, a loop turn of two
-   * vsyncs) or for no frame at all (`-Dapksim.lazyRaster=true`): each of those took a new slot, which waits for the
+   * vsyncs) or for no frame at all (a screen that nothing shows): each of those took a new slot, which waits for the
    * GPU, and past {@link #MAX_SLOTS} the CPU drew the shader. Other windows' slots are unaffected: a slot belongs to a
    * RenderNode, and recording that again replaces what it drew.
    */

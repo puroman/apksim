@@ -1,0 +1,22 @@
+# takeScreenshot through `apksim maestro`: Maestro's driver asks UiAutomation for the screen on a gRPC thread, not the
+# main one. Run against the Compose test app; the PNGs land in the folder it runs from (822x1782, the app's screen).
+# `python3 scripts/maestro-screenshot-check.py APK` runs it and compares the last PNG with what `adb screencap` reads.
+appId: dev.apksim.composeapp
+---
+- launchApp:
+    clearState: true
+- assertVisible: "Where to next?"
+- takeScreenshot: maestro-screenshot-home
+- tapOn: "Settings"
+- assertVisible: "Preferences"
+- takeScreenshot: maestro-screenshot-settings
+- tapOn: "Home"
+- tapOn: "More options"
+- tapOn: "About"
+- assertVisible: "About ComposeApp"
+- takeScreenshot: maestro-screenshot-dialog
+# The dialog stays open for the check to read the screen beside the PNG.
+- extendedWaitUntil:
+    visible: "No such text"
+    timeout: 6000
+    optional: true

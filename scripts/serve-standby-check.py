@@ -4,10 +4,11 @@
     scripts/serve-standby-check.py URL --token FILE [--exec "docker exec NAME"] [--tmp /tmp]
 
 URL is a server started with `--max 1` and the standby on (its default). With nothing running a standby waits; a
-session takes it, and none is started again while that session runs (no session could take one), past the first frame
-and the second after it when an instance used to start the next; once the session ends, one waits again. The
-standbys are read from their claims (`apksim-standby-*.pid` in the instances' temporary folder; ready ones have their
-socket beside it) through --exec (the container serve runs in), or on this machine without it. Exits 1 on any failure.
+session takes it, at the size it asks for, and none is started again while that session runs (no session could take
+one), past the first frame and the second after it when an instance used to start the next; once the session ends, one
+waits again. The standbys are read from their claims (`apksim-standby-*.pid` in the instances' temporary folder; ready
+ones have their socket beside it) through --exec (the container serve runs in), or on this machine without it. Exits 1
+on any failure.
 """
 import argparse
 import importlib.util
@@ -62,10 +63,12 @@ def main():
     # and that standby then finishes beside the only session allowed, which is not what this checks.
     if wait_for("a standby waits before any session (120 s)", lambda: waiting(ready=True) >= 1, 120):
         sc.check(True, "a standby waits before any session")
-    s = sc.Session(a.url, token, app, "phone", still=False)
+    s = sc.Session(a.url, token, app, "tablet", still=False)
     got = s.pump(240, until=lambda: len(s.frames) > 0)
     sc.check(got, "the session's first frame")
     if got:
+        size = s.frames[0][4:6]  # the launch's --device, not the phone a standby warms up as (Device.peek)
+        sc.check(size == (2560, 1600), f"a tablet session taken by the standby shows 2560x1600 (got {size})")
         # An instance used to start the next standby a second after its first frame: watch well past that.
         seen = 0
         end = time.time() + 6

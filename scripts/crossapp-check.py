@@ -109,6 +109,10 @@ class Instance:
             time.sleep(0.25)
         return False
 
+    def device(self):
+        """The port of its adb device (--adb auto)."""
+        return next(int(m[1]) for m in (re.search(r"adb device on localhost:(\d+)", line) for line in list(self.log)) if m)
+
     def quit(self):
         try:
             if self.port:
@@ -146,10 +150,15 @@ def adb_shell(port, line):
     return out.decode(errors="replace").strip(), status
 
 
+def resolves(instance, url):
+    """What the app's PackageManager answers for a VIEW of URL, asked over its adb device."""
+    return adb_shell(instance.device(), f"cmd package resolve-activity -a android.intent.action.VIEW -d '{url}'")[0]
+
+
 def main():
     launcher, app_apk, peer_apk = sys.argv[1:4]
-    app = Instance(launcher, os.path.abspath(app_apk), "app", ("--peer", os.path.abspath(peer_apk)))
-    peer = Instance(launcher, os.path.abspath(peer_apk), "peer")
+    app = Instance(launcher, os.path.abspath(app_apk), "app", ("--adb", "auto", "--peer", os.path.abspath(peer_apk)))
+    peer = Instance(launcher, os.path.abspath(peer_apk), "peer", ("--adb", "auto"))
     failures = []
 
     def fail(what):
@@ -192,6 +201,12 @@ def main():
         if not peer.shows("sees the test app: no"):
             fail("the peer's PackageManager shows the test app, which is not in its <queries>")
         ok("package visibility by <queries>")
+        # The stand-in browser too: the test app asks for a web page's in its <queries>, the peer for nothing.
+        for i, wanted in ((app, "com.android.chrome/"), (peer, "No activity found")):
+            said = resolves(i, "https://some.host/path?query=1")
+            if wanted not in said:
+                fail(f"a web page in {i.name} resolves to {said!r}, wanted {wanted!r}")
+        ok("a browser is seen by <queries>")
 
         def ask(button, peer_button):
             """Taps BUTTON in the test app; carries the intent and the result across; returns the answer line."""
@@ -632,7 +647,7 @@ def main():
         if any("secret" in line for line in list(peer.log)):
             raise RuntimeError("text typed with no activity is in the log")
         # Home and Back on what is the home screen already: nothing to do, and no failure.
-        device = next(int(m[1]) for m in (re.search(r"adb device on localhost:(\d+)", line) for line in list(peer.log)) if m)
+        device = peer.device()
         for key in ("3", "HOME", "4"):
             if (said := adb_shell(device, f"input keyevent {key}")) != ("", 0):
                 raise RuntimeError(f"input keyevent {key} with no activity: {said}")

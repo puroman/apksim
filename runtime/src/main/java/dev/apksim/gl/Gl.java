@@ -28,8 +28,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * test does. The library is ANGLE (GLES on Metal) on a Mac ({@link #libraryDir}), and the system's libEGL/libGLESv2
  * (Mesa) on Linux. Calls go through the JDK's foreign function API.
  *
- * <p>Used in test runs (Instrument), or with {@code -Dapksim.gles=true}; otherwise, and where no library is found, the
- * shadows fall back to Robolectric's stand-ins. A Mac window has no GLES surface to present to: a window surface is a
+ * <p>Used in test runs (Instrument), with {@code -Dapksim.gles=true}, or when native code already needs GL.
+ * Otherwise or without a library the shadows use Robolectric's stand-ins. A Mac window has no GLES surface to present to: a window surface is a
  * pbuffer, read back for the view that shows it (dev.apksim.video.EglWindow).
  */
 public final class Gl {
@@ -37,6 +37,8 @@ public final class Gl {
 
   private static final Linker LINKER = Linker.nativeLinker();
   private static volatile Boolean on;
+  private static volatile boolean nativeGl;
+  private static boolean watching;
   private static SymbolLookup egl;
   private static SymbolLookup gles;
   private static final ConcurrentHashMap<String, MethodHandle> HANDLES = new ConcurrentHashMap<>();
@@ -83,8 +85,15 @@ public final class Gl {
     return null;
   }
 
+  /** A native import needs EGL. If Java has yet to choose, its handles must work in that same library.
+   * Never switch after returning stand-in handles, and leave loading the driver to the first call. */
+  public static Path nativeLibraryDir() {
+    nativeGl = true;
+    return libraryDir();
+  }
+
   private static boolean load() {
-    boolean wanted = System.getProperty("apksim.instrument") != null || Boolean.getBoolean("apksim.gles");
+    boolean wanted = nativeGl || System.getProperty("apksim.instrument") != null || Boolean.getBoolean("apksim.gles");
     if (!wanted || "false".equals(System.getProperty("apksim.gles"))) return false;
     boolean mac = System.getProperty("os.name", "").toLowerCase().contains("mac");
     String eglName = mac ? "libEGL.dylib" : "libEGL.so";
@@ -118,6 +127,13 @@ public final class Gl {
     return false;
   }
 
+  /** The first Java window gives native EGL the callbacks for handles passed to it by the app. */
+  static synchronized void watchWindows() {
+    if (watching) return;
+    Native.windows(dev.apksim.video.EglWindow.class);
+    watching = true;
+  }
+
   // The APK's native code calls GL in a Java-bound context, even if its library was loaded before eglMakeCurrent.
   // Keep the address alive with the same global arena as the Java bindings.
   private static class Native {
@@ -129,6 +145,7 @@ public final class Gl {
     static native void bind(long getString, long getProcAddress, int stubVersion);
     /** The function native/externaltex.c or native/msaaresolve.c has in the place of the library's [name], or 0. */
     static native long replacement(String name, long getString, long getProcAddress);
+    static native void windows(Class<?> windows);
     static native void lock();
     static native void unlock();
     static native boolean initialize(long eglInitialize, long display, int[] version);

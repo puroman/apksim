@@ -93,6 +93,24 @@ class SystemServiceManagersTest {
     assertThrows(PackageManager.NameNotFoundException::class.java) { links.getDomainVerificationUserState("no.such.app") }
   }
 
+  /** What `pm set-app-links` records is what DomainVerificationManager answers (issue 1310). */
+  @Test
+  fun appLinksTakeTheShellsVerification() {
+    val links = context.getSystemService(DomainVerificationManager::class.java)!!
+    fun pm(command: String) = ParcelFileDescriptor.AutoCloseInputStream(
+        InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("pm $command"),
+    ).use { it.readBytes().decodeToString() }
+    fun hosts() = links.getDomainVerificationUserState(context.packageName)!!.hostToStateMap
+    val pkg = context.packageName
+    try {
+      assertEquals("", pm("set-app-links --package $pkg 1 links.example.com"))
+      assertEquals(DomainVerificationUserState.DOMAIN_STATE_VERIFIED, hosts()["links.example.com"])
+      assertEquals(DomainVerificationUserState.DOMAIN_STATE_NONE, hosts()["*.wild.example.com"])
+    } finally {
+      pm("set-app-links --package $pkg 0 all")
+    }
+  }
+
   @Test
   fun midiHasNoDevicesAndTakesCallbacks() {
     assertTrue(context.packageManager.hasSystemFeature(PackageManager.FEATURE_MIDI))

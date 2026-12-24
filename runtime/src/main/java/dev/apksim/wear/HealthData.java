@@ -12,9 +12,9 @@ final class HealthData {
   private static final int DOUBLE = 1, LONG = 2, DOUBLE_ARRAY = 3;
 
   // Availability.DataTypeAvailability
-  static final int AVAILABLE = 1, ACQUIRING = 2;
+  static final int AVAILABLE = 1, ACQUIRING = 2, UNAVAILABLE = 3, OFF_BODY = 4;
   // Availability.LocationAvailability
-  private static final int LOCATION_ACQUIRING = 3, LOCATION_ACQUIRED = 5;
+  static final int LOCATION_UNAVAILABLE = 1, LOCATION_NO_GNSS = 2, LOCATION_ACQUIRING = 3, LOCATION_TETHERED = 4, LOCATION_UNTETHERED = 5;
 
   // DataPointAccuracy.HrAccuracy.SensorStatus
   private static final int ACCURACY_HIGH = 5;
@@ -45,6 +45,11 @@ final class HealthData {
   static final Type STEPS = new Type("Steps", INTERVAL, LONG);
   static final Type DISTANCE = new Type("Distance", INTERVAL, DOUBLE);
   static final Type CALORIES = new Type("Calories", INTERVAL, DOUBLE);
+  static final Type FLOORS = new Type("Floors", INTERVAL, DOUBLE);
+  static final Type STEPS_DAILY = new Type("Daily Steps", INTERVAL, LONG);
+  static final Type DISTANCE_DAILY = new Type("Daily Distance", INTERVAL, DOUBLE);
+  static final Type CALORIES_DAILY = new Type("Daily Calories", INTERVAL, DOUBLE);
+  static final Type FLOORS_DAILY = new Type("Daily Floors", INTERVAL, DOUBLE);
   /** For goals only, in seconds: an app reads the duration from the update itself. */
   static final Type ACTIVE_DURATION = new Type("Active Exercise Duration", INTERVAL, LONG);
 
@@ -92,9 +97,8 @@ final class HealthData {
     return w -> w.message(1, type::write).message(2, a -> a.varint(1, availability));
   }
 
-  static Consumer<Proto.Writer> locationAvailability(boolean acquired) {
-    return w -> w.message(1, LOCATION::write)
-        .message(2, a -> a.varint(2, acquired ? LOCATION_ACQUIRED : LOCATION_ACQUIRING));
+  static Consumer<Proto.Writer> locationAvailability(int availability) {
+    return w -> w.message(1, LOCATION::write).message(2, a -> a.varint(2, availability));
   }
 
   /** A DataTypeCondition: a data type's value against a threshold. */

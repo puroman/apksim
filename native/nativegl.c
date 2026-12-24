@@ -424,6 +424,46 @@ static WinSurface *surface_use(EGLSurface s) {
   return ws;
 }
 
+// An app can pass Java's EGLSurface.getNativeHandle() to its render thread. EglWindow owns the
+// stable handle, its changing pbuffer and the view or encoder the frame goes to. Until the first
+// such window even a pbuffer swap stays entirely in C. No call of Java holds either lock.
+static _Atomic(jclass) java_windows;
+static jmethodID m_pbuffer, m_handle, m_before_swap, m_swapped, m_destroy, m_time;
+
+JNIEXPORT void JNICALL Java_dev_apksim_gl_Gl_00024Native_windows(JNIEnv *env, jclass c, jclass windows) {
+  (void)c;
+  m_pbuffer = (*env)->GetStaticMethodID(env, windows, "pbuffer", "(J)J");
+  m_handle = !m_pbuffer ? NULL : (*env)->GetStaticMethodID(env, windows, "handle", "(J)J");
+  m_before_swap = !m_handle ? NULL : (*env)->GetStaticMethodID(env, windows, "beforeSwap", "(J)J");
+  m_swapped = !m_before_swap ? NULL : (*env)->GetStaticMethodID(env, windows, "swapped", "(J)V");
+  m_destroy = !m_swapped ? NULL : (*env)->GetStaticMethodID(env, windows, "destroying", "(JJ)V");
+  m_time = !m_destroy ? NULL : (*env)->GetStaticMethodID(env, windows, "time", "(JJ)V");
+  if (m_time) atomic_store(&java_windows, (*env)->NewGlobalRef(env, windows));
+}
+
+static EGLSurface java_surface(EGLSurface surface, jmethodID *method) {
+  jclass windows = atomic_load(&java_windows);
+  JNIEnv *env = windows && surface ? env_for_call() : NULL;
+  if (!env) return surface;
+  jthrowable app = hold(env);
+  jvalue a[] = {{.j = (jlong)(uintptr_t)surface}};
+  jlong result = (*env)->CallStaticLongMethodA(env, windows, *method, a);
+  int failed = threw(env, "Java EGL surface");
+  let_go(env, app);
+  return failed ? surface : (EGLSurface)(uintptr_t)result;
+}
+
+static void java_window(EGLSurface surface, jmethodID *method, jlong argument) {
+  jclass windows = atomic_load(&java_windows);
+  JNIEnv *env = windows && surface ? env_for_call() : NULL;
+  if (!env) return;
+  jthrowable app = hold(env);
+  jvalue a[] = {{.j = (jlong)(uintptr_t)surface}, {.j = argument}};
+  (*env)->CallStaticVoidMethodA(env, windows, *method, a);
+  threw(env, "Java EGL window");
+  let_go(env, app);
+}
+
 // The library's surface for one of the app's: a window surface's pbuffer.
 static EGLSurface inner(EGLSurface s) {
   pthread_mutex_lock(&lock);
@@ -431,7 +471,7 @@ static EGLSurface inner(EGLSurface s) {
   while (ws && ws != s) ws = ws->next;
   EGLSurface r = ws ? ws->pbuffer : s;
   pthread_mutex_unlock(&lock);
-  return r;
+  return ws ? r : java_surface(s, &m_pbuffer);
 }
 
 static int bgra(JNIEnv *env) {
@@ -996,7 +1036,10 @@ static EGLBoolean e_destroy_surface(EGLDisplay display, EGLSurface surface) {
   WinSurface *ws = surface && *l && (*l)->display == display ? *l : NULL;  // another display's answer is the library's
   if (ws) *l = ws->next;
   pthread_mutex_unlock(&lock);
-  return ws ? surface_done(ws) : LOCKED(real.DestroySurface(display, surface));
+  if (ws) return surface_done(ws);
+  // Forget the handle before the library can reuse its address for a new window.
+  java_window(surface, &m_destroy, (jlong)(uintptr_t)display);
+  return LOCKED(real.DestroySurface(display, surface));
 }
 
 static EGLBoolean e_query_surface(EGLDisplay display, EGLSurface surface, EGLint attribute, EGLint *value) {
@@ -1007,31 +1050,41 @@ static EGLBoolean e_query_surface(EGLDisplay display, EGLSurface surface, EGLint
   if (ws && (attribute == EGL_WIDTH || attribute == EGL_HEIGHT)) {
     if (value) *value = attribute == EGL_WIDTH ? ws->w : ws->h;
   } else {
-    r = LOCKED(real.QuerySurface(display, ws ? ws->pbuffer : surface, attribute, value));
+    EGLSurface pbuffer = ws ? ws->pbuffer : java_surface(surface, &m_pbuffer);
+    r = LOCKED(real.QuerySurface(display, pbuffer, attribute, value));
   }
   if (ws) surface_done(ws);
   return r;
 }
 
 static EGLBoolean e_surface_attrib(EGLDisplay display, EGLSurface surface, EGLint attribute, EGLint value) {
-  return ready() ? LOCKED(real.SurfaceAttrib(display, inner(surface), attribute, value)) : EGL_FALSE;
+  if (!ready()) return EGL_FALSE;
+  EGLSurface pbuffer = inner(surface);
+  return LOCKED(real.SurfaceAttrib(display, pbuffer, attribute, value));
 }
 
 static EGLBoolean e_bind_tex_image(EGLDisplay display, EGLSurface surface, EGLint buffer) {
-  return ready() ? LOCKED(real.BindTexImage(display, inner(surface), buffer)) : EGL_FALSE;
+  if (!ready()) return EGL_FALSE;
+  EGLSurface pbuffer = inner(surface);
+  return LOCKED(real.BindTexImage(display, pbuffer, buffer));
 }
 
 static EGLBoolean e_release_tex_image(EGLDisplay display, EGLSurface surface, EGLint buffer) {
-  return ready() ? LOCKED(real.ReleaseTexImage(display, inner(surface), buffer)) : EGL_FALSE;
+  if (!ready()) return EGL_FALSE;
+  EGLSurface pbuffer = inner(surface);
+  return LOCKED(real.ReleaseTexImage(display, pbuffer, buffer));
 }
 
 static EGLBoolean e_copy_buffers(EGLDisplay display, EGLSurface surface, void *target) {
-  return ready() ? LOCKED(real.CopyBuffers(display, inner(surface), target)) : EGL_FALSE;
+  if (!ready()) return EGL_FALSE;
+  EGLSurface pbuffer = inner(surface);
+  return LOCKED(real.CopyBuffers(display, pbuffer, target));
 }
 
 static EGLBoolean e_make_current(EGLDisplay display, EGLSurface draw, EGLSurface read, EGLContext context) {
   if (!ready()) return EGL_FALSE;
-  EGLBoolean r = LOCKED(real.MakeCurrent(display, inner(draw), inner(read), context));
+  EGLSurface draw_buffer = inner(draw), read_buffer = read == draw ? draw_buffer : inner(read);
+  EGLBoolean r = LOCKED(real.MakeCurrent(display, draw_buffer, read_buffer, context));
   if (r) gles_set_current(context ? real.glGetString : NULL);
   return r;
 }
@@ -1051,7 +1104,7 @@ static EGLSurface e_get_current_surface(EGLint which) {
   WinSurface *ws = surfaces;
   while (ws && ws->pbuffer != s) ws = ws->next;
   pthread_mutex_unlock(&lock);
-  return ws ? (EGLSurface)ws : s;
+  return ws ? (EGLSurface)ws : java_surface(s, &m_handle);
 }
 
 // Asks for no library: code calls it to see whether it may use GL at all.
@@ -1153,7 +1206,12 @@ static void follow_window(WinSurface *ws) {
 static EGLBoolean e_swap_buffers(EGLDisplay display, EGLSurface surface) {
   if (!ready()) return EGL_FALSE;
   WinSurface *ws = surface_use(surface);
-  if (!ws) return LOCKED(real.SwapBuffers(display, surface));
+  if (!ws) {
+    EGLSurface pbuffer = java_surface(surface, &m_before_swap);
+    EGLBoolean r = LOCKED(real.SwapBuffers(display, pbuffer));
+    if (r) java_window(surface, &m_swapped, 0);
+    return r;
+  }
   EGLBoolean r = EGL_TRUE;
   if (!gles_current() || !ws->pbuffer || real.GetCurrentSurface(EGL_DRAW) != ws->pbuffer) {
     r = fail(EGL_BAD_SURFACE);
@@ -1187,6 +1245,7 @@ static EGLBoolean e_presentation_time(EGLDisplay display, EGLSurface surface, in
   (void)display;
   WinSurface *ws = surface_use(surface);
   if (ws) ws->time = time, surface_done(ws);
+  else java_window(surface, &m_time, time);
   return EGL_TRUE;
 }
 

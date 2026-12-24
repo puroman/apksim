@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """What scripts/drive.py and scripts/ctl.py print of the commands they send (#913).
 
-An instance logs the text of `type`, `type64`, `autofill fill`, `devpush`, `system deliver|result|bind|broadcast` and of a
-`key` that types (#1129) by its length only (CommandLog.java), so that a password or a pasted token stays out of a terminal, a CI log and an agent's transcript. The
+An instance logs the text of `type`, `type64`, `autofill fill`, `devpush`, `system deliver|result|bind|broadcast`, of a
+`key` that types (#1129), of `clipboard set` and of an `auth` token (#1241) by its length only (CommandLog.java), so that a password or a pasted token stays out of a terminal, a CI log and an agent's transcript. The
 `command -> reply` line of the two clients must not undo that. A fake instance (a socket on an ephemeral port that
 answers `ok` and keeps every line it gets) stands in for `--control auto`. For each command the check wants:
   - the instance receives the whole command, as typed;
@@ -18,8 +18,8 @@ N = len(SECRET)
 B64 = base64.b64encode(SECRET.encode()).decode()
 EXTRAS = f"token={SECRET}"
 
-# (command, what the client may print for it). The list comes from CommandLog.java (the instance's log line), plus
-# the two the clients also hide; add a row whenever that line or either client's `shown_command` gains a command.
+# (command, what the client may print for it). The list is CommandLog.java's (the instance's log line), which both
+# clients' `shown_command` follow; add a row whenever that line or either client's `shown_command` gains a command.
 CASES = [
     (f"type {SECRET}", f"type ({N} characters)"),
     (f"checked type {SECRET}", f"checked type ({N} characters)"),

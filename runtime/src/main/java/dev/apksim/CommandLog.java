@@ -7,7 +7,8 @@ import java.util.Set;
 /**
  * A control command as the instance's log shows it. What is typed (passwords, pasted tokens) is told by its length only,
  * by whatever command it comes: `type`, or a `key` per character as UiAutomation's injectInputEvent and `adb shell input
- * keyevent` send it (issue 1129). scripts/drive.py and ctl.py print the same (`shown_command`).
+ * keyevent` send it (issue 1129). So are the text of `clipboard set` and the token of an `auth` line (issue 1241).
+ * scripts/drive.py and ctl.py print the same (`shown_command`).
  */
 final class CommandLog {
   private CommandLog() {}
@@ -33,6 +34,14 @@ final class CommandLog {
       }
       case "devpush" -> {
         return a.length > 1 ? "devpush " + a[1] + " (" + (a.length > 2 ? a[2].length() : 0) + " characters)" : all;
+      }
+      case "clipboard" -> {
+        // `clipboard set TEXT` copies all the words after `set`; `clipboard` alone reads, and has nothing to hide.
+        return a.length > 2 && a[1].equals("set") ? "clipboard set (" + String.join(" ", Arrays.copyOfRange(a, 2, a.length)).length() + " characters)" : all;
+      }
+      case "auth" -> {
+        // A token sent after a connection's first line (the first is read by Control.admit, which logs nothing).
+        return a.length > 1 ? "auth (" + (all.length() - 5) + " characters)" : all;
       }
       case "system" -> {
         boolean extras = a.length > 2 && (a[1].equals("deliver") || a[1].equals("result") || a[1].equals("bind") || a[1].equals("broadcast"));

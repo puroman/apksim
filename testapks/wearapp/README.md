@@ -24,7 +24,7 @@ hardware buttons, presses each, and reads the crown through the older
 Each run saves PNGs and control replies at each step. Pass a Linux image as the third
 argument to test it instead of the local runtime.
 
-`MeasureActivity` and `ExerciseActivity` use Health Services' client; `scripts/health-services-check.sh "$apk" work/health` drives them.
+`MeasureActivity`, `ExerciseActivity` and `PassiveActivity` use Health Services' client; `scripts/health-services-check.sh "$apk" work/health` drives them.
 
 The app also has five tiles, drawn by apksim's tile host:
 

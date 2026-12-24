@@ -2121,7 +2121,7 @@ public class Host {
       if (c == null) {
         android.content.pm.ResolveInfo r = app.getPackageManager().resolveActivity(next, 0);
         if (r != null && r.activityInfo != null) c = new ComponentName(r.activityInfo.packageName, r.activityInfo.name);
-        if (c == null || InstallState.isPicker(c)) {  // (nothing's, or the file panel's: last)
+        if (c == null || InstallState.isStandIn(c)) {  // (nothing's, or the file panel's or the browser's: last)
           ComponentName other = SystemLink.resolve(next);  // another app's, which this app's PackageManager may not show
           if (other != null) c = other;
         }
@@ -3257,6 +3257,29 @@ public class Host {
         && !SharedSurface.active();
   }
 
+  /** The screen as Host shows it (every window, dim and hidden windows as drawn), or null before a frame exists. Main thread. */
+  private Bitmap screenBitmap() {
+    flushRaster();
+    Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+    boolean[] got = {false};
+    hw.withLatestFrame(pixels -> {
+      if (pixels.capacity() < w * h * 4) return;
+      pixels.rewind();
+      b.copyPixelsFromBuffer(pixels);
+      pixels.rewind();
+      got[0] = true;
+    });
+    if (got[0]) return b;
+    b.recycle();
+    return null;
+  }
+
+  /** What the running Host shows now, for UiAutomation.takeScreenshot; null when no Host runs (a test run). Main thread. */
+  static Bitmap runningScreen() {
+    Host h = current;
+    return h == null ? null : h.screenBitmap();
+  }
+
   private void flushRaster() {
     if (!rasterDirty && !hw.isSurfaceTrimmed()) return;
     List<View> roots = rootViews();
@@ -3322,19 +3345,7 @@ public class Host {
 
       @Override
       public Bitmap screen() {
-        flushRaster();
-        Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-        boolean[] got = {false};
-        hw.withLatestFrame(pixels -> {
-          if (pixels.capacity() < w * h * 4) return;
-          pixels.rewind();
-          b.copyPixelsFromBuffer(pixels);
-          pixels.rewind();
-          got[0] = true;
-        });
-        if (got[0]) return b;
-        b.recycle();
-        return null;
+        return screenBitmap();
       }
 
       @Override

@@ -742,7 +742,7 @@ final class DeviceControls {
         return Sensors.command(a);
       }
       case "whs" -> {
-        // whs [distance METRES | calories KCAL]: a watch's Health Services (dev.apksim.wear.HealthServices).
+        // whs [distance METRES | calories KCAL | floors N]: a watch's Health Services (dev.apksim.wear.HealthServices).
         if (!Device.current().watch()) return Answers.failed("error: whs: the device is not a watch");
         return dev.apksim.wear.HealthServices.command(a);
       }

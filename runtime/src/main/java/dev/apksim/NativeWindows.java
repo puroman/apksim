@@ -31,7 +31,7 @@ final class NativeWindows {
    */
   static String glesDir() {
     if ("false".equals(System.getProperty("apksim.gles"))) return "";
-    Path d = dev.apksim.gl.Gl.libraryDir();
+    Path d = dev.apksim.gl.Gl.nativeLibraryDir();
     return d == null ? null : d.toString();
   }
 

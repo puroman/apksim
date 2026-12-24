@@ -748,7 +748,9 @@ singleTask/singleTop activity is delivered to its onNewIntent. More of a device'
   lacks. `ByteBuddyAgent.install()` first asks the system class loader for `net.bytebuddy.agent.Installer`; apksim.jar
   has its own, ahead of the APK's, whose `getInstrumentation()` loads `JvmAgent` as a Java agent in the running JVM with
   the `JVMTI.agent_load` diagnostic command (the platform MBean server; no socket, signal or attach module), the first
-  time a test asks: ~40-95 ms, once per process, nothing for processes that never mock. Test runs get
+  time a test asks: ~40-95 ms, once per process, nothing for processes that never mock. The agent's jar is quoted in that
+  command, whose arguments the JVM splits at spaces: an installed apksim's temporary folder on a Mac is under
+  "Application Support", where every mock failed with the old error (`scripts/ci-tests.sh` runs `MockkTest` so). Test runs get
   `-XX:+EnableDynamicAgentLoading` (the launcher), so the JDK prints no warning. The agent is loaded twice: Byte Buddy
   gets the first Instrumentation, and the second's only transformer (`JvmAgent.Frames`) computes the stack map frames
   of every retransformed class, after every other transformer (the JVM calls retransforming agents in the order they

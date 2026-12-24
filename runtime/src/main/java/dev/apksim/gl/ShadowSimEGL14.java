@@ -330,19 +330,17 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
     }
   }
 
-  /** Window surfaces a view shows, by handle: the System.nanoTime() each one's last swap counts as. */
-  private static final java.util.concurrent.ConcurrentHashMap<Long, Long> SWAPPED = new java.util.concurrent.ConcurrentHashMap<>();
   private static final java.util.concurrent.atomic.AtomicLong STAND_IN_WINDOWS = new java.util.concurrent.atomic.AtomicLong(1000);
 
   /**
-   * A window surface. A view's swaps wait for the display ({@link #awaitDisplay}), in test runs too: an idle wait ends when the
+   * A window surface. A view's swaps wait for the display ({@link EglWindow#beforeSwap}), in test runs too: an idle wait ends when the
    * main thread has nothing due, which it always had with a thread that drew as fast as it could.
    */
   @Implementation
   protected static EGLSurface eglCreateWindowSurface(EGLDisplay dpy, EGLConfig config, Object win, int[] attribList, int offset) {
     EGLSurface s = on() ? windowPbuffer(dpy, config, win) : handle(EGLSurface.class, STAND_IN_WINDOWS.incrementAndGet());
     if (s.getNativeHandle() != 0 && shown(win)) {
-      SWAPPED.put(s.getNativeHandle(), System.nanoTime());
+      EglWindow.shown(s.getNativeHandle());
     }
     if (!on() && win instanceof android.view.Surface to && InputSurface.of(to) != null && !toldNoGl) {
       toldNoGl = true;
@@ -367,23 +365,6 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
     return win instanceof android.view.Surface s ? VideoSurfaces.textureOf(s) : null;
   }
 
-  /**
-   * On a device a shown window's eglSwapBuffers waits until the display has taken an earlier frame. A pbuffer's returns at once,
-   * so a render thread that draws all the time (GLSurfaceView's default) kept a core busy with thousands of
-   * frames a second. The rate is the instance's (120, --max-fps).
-   */
-  private static void awaitDisplay(EGLSurface surface) {
-    Long last = surface == null ? null : SWAPPED.get(surface.getNativeHandle());
-    if (last == null) return;
-    long due = last + 1_000_000_000L / dev.apksim.Features.maxFps();
-    long now;
-    while ((now = System.nanoTime()) < due && !Thread.currentThread().isInterrupted()) {
-      java.util.concurrent.locks.LockSupport.parkNanos(due - now);
-    }
-    // The grid goes on where it was unless the frame was late, so that a wakeup's jitter does not add up.
-    SWAPPED.replace(surface.getNativeHandle(), now - due > 4_000_000L ? now : Math.min(due, now));
-  }
-
   /** A pbuffer of the window's size (512 square when that is unknown); a view's shows its frames. */
   private static EGLSurface windowPbuffer(EGLDisplay dpy, EGLConfig config, Object win) {
     int w = 512;
@@ -404,6 +385,7 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
     if (size != null && s.getNativeHandle() != 0) {
       int[] alpha = {1};
       eglGetConfigAttrib(dpy, config, EGL14.EGL_ALPHA_SIZE, alpha, 0);
+      Gl.watchWindows();
       EglWindow.open(texture, dpy.getNativeHandle(), config.getNativeHandle(), alpha[0] == 0, s.getNativeHandle(), size);
     }
     return s;
@@ -411,9 +393,8 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
 
   @Implementation
   protected static boolean eglDestroySurface(EGLDisplay dpy, EGLSurface surface) {
-    if (surface != null) SWAPPED.remove(surface.getNativeHandle());
-    if (!on()) return true;
     if (surface != null) EglWindow.close(surface.getNativeHandle());
+    if (!on()) return true;
     return ok(Gl.call("eglDestroySurface", "IPP", ptr(dpy), ptr(surface)));
   }
 
@@ -456,10 +437,9 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
 
   @Implementation
   protected static boolean eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
-    awaitDisplay(surface);
-    if (surface != null) EglWindow.awaitRoom(surface.getNativeHandle());
+    long buffer = surface == null ? 0 : EglWindow.beforeSwap(surface.getNativeHandle());
     if (!on()) return ShadowEGL14.eglSwapBuffers(dpy, surface);
-    boolean swapped = ok(Gl.call("eglSwapBuffers", "IPP", ptr(dpy), ptr(surface)));
+    boolean swapped = ok(Gl.call("eglSwapBuffers", "IPP", ptr(dpy), Gl.address(buffer)));
     if (swapped && surface != null) EglWindow.swapped(surface.getNativeHandle());
     return swapped;
   }

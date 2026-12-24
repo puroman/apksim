@@ -44,6 +44,11 @@
          (apksim://crossapp). -->
     <queries>
         <package android:name="dev.apksim.peer" />
+        <!-- A browser, as the libraries that look for one ask for it (BrowserDiscoveryTest). -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
     </queries>
 
     <application

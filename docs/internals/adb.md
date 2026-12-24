@@ -27,7 +27,7 @@ the home or lock screen it is a window of the launcher's or the system's package
 `adb shell am start -a android.intent.action.VIEW -d apksim://composeapp/trips` (= `open URL`; with `-p PKG`, `-c` or extras `AdbShell.start` resolves the intent as given, so `-c android.intent.category.BROWSABLE` finds only BROWSABLE filters. `resolveActivity(intent, 0)` there also takes a filter without DEFAULT, which a device refuses. A package or component as the last argument brings MAIN and LAUNCHER only when no `-a` names an action, as on a device: `am start -a VIEW -d URI PKG` is a link), `am start [-W] -n
 PKG/.Act` (the activity on top is brought to the front, not stacked, and so is a task that was started with the same intent, host.md; both print the "brought to the front" warning, where a device whose app is in front already words it "intent has been delivered to currently running top-most instance"; `-W` returns once the launched activity is resumed and has drawn two frames, 3 s at most, as a device's waits
 for its first frame; a redirecting activity makes it wait the full 3 s), `am broadcast|startservice`, `monkey -p
-PKG 1`, `pm list packages|features|instrumentation`, `pm path|grant|revoke`, `wm size|density`, `settings get|put
+PKG 1`, `pm list packages|features|instrumentation`, `pm path|grant|revoke`, `pm set-app-links|get-app-links` and siblings (below), `wm size|density`, `settings get|put
 global|system|secure` (`animator_duration_scale` = `animscale`, `font_scale` = `fontscale`, global `bluetooth_on` =
 `bluetooth`), `svc wifi|data enable|disable`, `cmd wifi set-wifi-enabled enabled|disabled` and `cmd phone data enable|disable` (= `network wifi|cellular`), `svc bluetooth enable|disable` and `cmd bluetooth_manager enable|disable|wait-for-state:STATE_X` (=
 `bluetooth`), `dumpsys bluetooth_manager` (enabled, state, address, name), `cmd uimode night yes|no`, `getprop`
@@ -48,6 +48,13 @@ JobInfo constraints and latency, and `Active jobs:` (those `jobs` shows as runni
 and the extras (`android.title=String (...)`). `bluetooth_manager` is unchanged; `dumpsys -l` lists these.
 Not done: the dumps' device-wide sections, `dumpsys meminfo|battery|display|...`, and an `activity` subcommand other
 than `activities` and `top`. `scripts/adb-check.py` checks the deep links above, the activity, window, package and notification formats, and the alarm and job entries after the Settings tab's Background button.
+App Links (issue 1310, `AppLinks`): `pm set-app-links`, `get-app-links`, `set-app-links-user-selection`,
+`set-app-links-allowed` and `reset-app-links`, with the arguments, output and errors of AOSP's DomainVerificationShell
+and DomainVerificationDebug. State is per package and host, only for hosts the manifest declares, and
+`DomainVerificationManager.getDomainVerificationUserState` answers from it. It lasts as long as the process, across
+tests too, and is not kept across a relaunch. It does not change which app a link opens in. Errors print as on a device;
+their exit status reaches only a client that asks for `shell,v2`. Not done: `verify-app-links` and
+`get-app-link-owners` (nothing verifies here), and the looser host picking for apps that target below 31.
 `adb logcat` reads `AdbLog`: ShadowLog.stream is replaced by a
 tee that timestamps lines into a 20k-line ring and still passes them on (`logcat on` keeps working; a watcher puts the
 tee back when the stream is reassigned); supports `-d -c -t N|TIME -T N|TIME -s -e`, `TAG:LEVEL` and `*:S`.
@@ -389,6 +396,18 @@ switches to an input method of its own with `ime`, which `AdbShell` does not hav
 (`apksim maestro --client DIR/lib/maestro-client.jar`, that version's `maestro` first on PATH).
 Check with `./apksim maestro testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk scripts/maestro-lifecycle.yaml`:
 rename a SQLite row, stop and launch (new PID, rename kept), clear and launch (original name again).
+
+**Screenshots:** `takeScreenshot` is a gRPC call that the driver answers on its own thread with
+`UiAutomation.takeScreenshot`. Robolectric's shadow reads the started activities through the activity monitor, which
+refuses to be asked off the main thread ("Querying activity state off main thread is not allowed"), and its
+`runOnMainSyncNoIdle` leaves the caller's thread only in the looper mode of an instrumentation test run, which apksim
+does not use. `ShadowSimUiAutomation.takeScreenshot` runs on the main thread and, in a running instance, returns the
+screen apksim shows (what `shot` and `adb screencap` read): Robolectric's own composition would draw the dialog of a
+stopped activity, which apksim hides, leave out the dim behind a dialog, and clear the dirty flag of a frame apksim
+still owed. A test run keeps Robolectric's. Check with `python3 scripts/maestro-screenshot-check.py APK`: it runs
+`scripts/maestro-screenshot.yaml` (Home, Settings and an open dialog, 822x1782) and compares the dialog's PNG with
+`screencap`.
+
 A grant made through an in-app dialog is not recorded by this path. The temporary listeners are loopback-only
 and unauthenticated, like the worker's adb port. This local check needs Maestro 2.2.0. `maestro-text.yaml` and `maestro-lifecycle.yaml` also passed with
 2.13.0 on a Mac, as did typing into a React Native `TextInput` (an open-source app) with both; no other version was run. The proxy handles the services this client uses, not arbitrary adb clients.

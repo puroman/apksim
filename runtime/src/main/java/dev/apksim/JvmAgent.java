@@ -67,7 +67,9 @@ public final class JvmAgent {
   private static synchronized boolean load(String args) {
     try {
       if (jar == null) jar = agentJar();
-      String[] command = args.isEmpty() ? new String[] {jar.toString()} : new String[] {jar.toString(), args};
+      // Quoted: the JVM joins the arguments and splits them at spaces, and a Mac's state is in "Application Support".
+      String path = '"' + jar.toString() + '"';
+      String[] command = args.isEmpty() ? new String[] {path} : new String[] {path, args};
       Object out = ManagementFactory.getPlatformMBeanServer().invoke(
           new ObjectName("com.sun.management:type=DiagnosticCommand"), "jvmtiAgentLoad",
           new Object[] {command}, new String[] {String[].class.getName()});

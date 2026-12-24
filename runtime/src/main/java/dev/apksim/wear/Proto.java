@@ -100,6 +100,15 @@ final class Proto {
       return bytes == null ? "" : new String(bytes, StandardCharsets.UTF_8);
     }
 
+    /** A repeated number's values, when they came as one field. */
+    long[] packed() {
+      Reader r = new Reader(bytes);
+      long[] out = new long[r.in.length];
+      int n = 0;
+      while (r.at < r.in.length) out[n++] = r.raw();
+      return java.util.Arrays.copyOf(out, n);
+    }
+
     private long fixed(int n) {
       if (n > in.length - at) throw new IllegalArgumentException("truncated message");
       long v = 0;

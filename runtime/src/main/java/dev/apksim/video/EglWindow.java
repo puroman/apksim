@@ -5,6 +5,7 @@ import android.graphics.SurfaceTexture;
 import android.view.SurfaceView;
 import android.view.View;
 import dev.apksim.DirectBuffers;
+import dev.apksim.Host;
 import dev.apksim.HostOs;
 import dev.apksim.gl.Gl;
 import java.lang.foreign.Arena;
@@ -21,6 +22,11 @@ import java.util.concurrent.ConcurrentHashMap;
  * window to draw into here, so the surface is a pbuffer (ShadowSimEGL14), and each swap reads it back and publishes it to the
  * view or the encoder ({@link VideoSurfaces}), as the display would take the buffer on a device (issue 900). A window whose view changed size gets a pbuffer of the new size after
  * a swap, under the handle the app has.
+ *
+ * <p>While nothing shows the screen ({@link Host#unseen}) a view's frame is not read: the swap copies it into a texture, on the
+ * GPU, and what asks for the view's picture later has the last one read from there ({@link #latest}). An animation that
+ * nobody watches then costs no readback. The window's own buffer is left as it is, also for an app that draws over its last
+ * frame (EGL_BUFFER_PRESERVED).
  */
 public final class EglWindow {
   private static final int EGL_DRAW = 0x3059;
@@ -40,6 +46,46 @@ public final class EglWindow {
   private volatile long pbuffer;
   private int width;
   private int height;
+  /**
+   * The texture that takes the frames nobody reads, or 0. Its name is one that no glGenTextures gives out, in the app's
+   * context: so a context that has a texture of this name shares it, and no texture of the app's is ever taken for it.
+   */
+  private int kept;
+  /** The context [kept] was made in. Another one that swaps the window has it too if they share their textures. */
+  private long keptContext;
+  private int keptWidth;
+  private int keptHeight;
+  private boolean keptOpaque;
+  /** Whether that context is OpenGL ES 3 or later: 2 otherwise. */
+  private boolean keptEs3;
+  /** [kept] has the newest frame, and nothing has read it. */
+  private boolean unread;
+  /** A frame was read from [kept]: the proof that this window's frames can be read later. */
+  private boolean proven;
+  /**
+   * The context that reads [kept], which shares the textures of the one that made it, and the 1 by 1 surface it is current
+   * on while it reads: there from the first frame kept until the window closes, so the last frame outlives the app's context.
+   */
+  private long reader;
+  private long readerSurface;
+  /** The texture [reader] was made for. */
+  private int readerKept;
+  /** The last frame of a window that is closing, read as it closed, for whoever asks for the view's picture later. */
+  private Bitmap settled;
+  /** Keeping failed for this window (OpenGL ES 1, a multisampled buffer, no context that shares the texture): each swap is read. */
+  private boolean readEach;
+  /** Reads [kept] for whoever wants the view's picture. One object, so that {@link VideoSurfaces} can tell whose frame is waiting. */
+  private final java.util.function.Supplier<Bitmap> source = this::latest;
+  private static final java.util.concurrent.atomic.AtomicInteger KEPT_NAMES = new java.util.concurrent.atomic.AtomicInteger(0x7A5B0000);
+  /** Views' frames since launch: read as they were swapped, kept, and of those read later. */
+  private static final java.util.concurrent.atomic.AtomicLong READ = new java.util.concurrent.atomic.AtomicLong();
+  private static final java.util.concurrent.atomic.AtomicLong KEPT = new java.util.concurrent.atomic.AtomicLong();
+  private static final java.util.concurrent.atomic.AtomicLong LATER = new java.util.concurrent.atomic.AtomicLong();
+
+  /** `stats`' glFrames: READ/KEPT/LATER. */
+  public static String counts() {
+    return READ + "/" + KEPT + "/" + LATER;
+  }
   private final PicturePool pictures = new PicturePool();
   private ByteBuffer pixels;
   private boolean closed;
@@ -69,7 +115,7 @@ public final class EglWindow {
     EglWindow w = new EglWindow(texture, display, config, noAlpha, handle, size);
     w.makePixels(handle);
     EglWindow gone = WINDOWS.put(handle, w);
-    if (gone != null) gone.free();  // closed with its display by now, unless that call failed or came between: its address is this one's
+    if (gone != null) gone.free(true);  // closed with its display by now, unless that call failed or came between: its address is this one's
   }
 
   /** The pbuffer that surface [handle] stands for now: itself unless it is a window that was resized. */
@@ -147,13 +193,19 @@ public final class EglWindow {
     SWAPPED.remove(handle);
     EglWindow w = WINDOWS.remove(handle);
     if (w == null) return;
-    w.free();
+    w.settle();
+    w.free(false);
     if (w.pbuffer != handle) w.destroy(w.pbuffer);
   }
 
-  /** The windows open on [display]: what {@link #closeAll} is to close if an eglTerminate ends it, and none made after that. */
+  /**
+   * The windows open on [display]: what {@link #closeAll} is to close if an eglTerminate ends it, and none made after that.
+   * Called before that eglTerminate, which may take the app's contexts: a frame that nobody has read is read now.
+   */
   public static List<EglWindow> on(long display) {
-    return WINDOWS.values().stream().filter(w -> w.display == display).toList();
+    List<EglWindow> windows = WINDOWS.values().stream().filter(w -> w.display == display).toList();
+    for (EglWindow w : windows) w.settle();
+    return windows;
   }
 
   /** The display of these [windows] ended, and its surfaces with it. An eglTerminate while others use the display ends nothing. */
@@ -161,13 +213,21 @@ public final class EglWindow {
     for (EglWindow w : windows) {
       if (WINDOWS.remove(w.handle, w)) {
         SWAPPED.remove(w.handle);
-        w.free();
+        w.free(true);
       }
     }
   }
 
-  private synchronized void free() {
+  /** [ended]: the display went, and the reader's context and surface with it. */
+  private synchronized void free(boolean ended) {
     closed = true;
+    unread = false;
+    if (!ended) {
+      if (reader != 0) Gl.call("eglDestroyContext", "IPP", Gl.address(display), Gl.address(reader));
+      if (readerSurface != 0) destroy(readerSurface);
+    }
+    reader = 0;
+    readerSurface = 0;
     DirectBuffers.free(pixels);
     pixels = null;
     pictures.retire();
@@ -180,14 +240,163 @@ public final class EglWindow {
     long draw = pbuffer;
     if (current(EGL_DRAW) != draw) return;
     long read = current(EGL_READ);
-    // glReadPixels reads the context's read surface, which the app may have made another one.
-    if (read != draw && !makeCurrent(draw, draw)) return;
     boolean opaque = noAlpha || encoded || (view instanceof SurfaceView s ? !ShadowSimSurfaceView.translucent(s) : view.isOpaque());
-    Bitmap picture = read(opaque);
-    if (picture != null) VideoSurfaces.publish(texture, picture, time);
+    Bitmap picture = null;
+    boolean keep = view != null && !readEach && read == draw && Host.unseen() && keep(opaque);
+    if (keep && !proven) {  // the first one is read at once
+      picture = latest();
+      proven = picture != null;
+      readEach = !proven;
+      keep = false;
+    }
+    if (keep) {
+      KEPT.incrementAndGet();
+      VideoSurfaces.unread(texture, source);
+    } else {
+      if (picture == null) {
+        // glReadPixels reads the context's read surface, which the app may have made another one.
+        if (read != draw && !makeCurrent(draw, draw)) return;
+        forget();  // this frame is newer than a kept one
+        MemorySegment px = pixels(width, height);
+        picture = readPixels(px, width, height) ? picture(width, height, opaque) : null;
+        if (picture != null && view != null) READ.incrementAndGet();
+      } else {
+        KEPT.incrementAndGet();  // the proof
+      }
+      if (picture != null) VideoSurfaces.publish(texture, picture, time);
+    }
     int[] size = size(texture);
     if (size != null && (size[0] != width || size[1] != height)) resize(size);
     if (read != draw) makeCurrent(pbuffer, read);
+  }
+
+  /**
+   * Copies the frame just swapped into {@link #kept}, on the GPU, with the context's state as it was. False when this
+   * window's frames cannot be kept: the frame is read as always.
+   */
+  private boolean keep(boolean opaque) {
+    long context = address(Gl.call("eglGetCurrentContext", "P"));
+    boolean fresh = kept == 0 || keptWidth != width || keptHeight != height;
+    if (!fresh && context != keptContext && ((int) Gl.call("glIsTexture", "II", kept) & 0xff) == 0) fresh = true;  // not one that shares it
+    boolean es3 = keptEs3;
+    if (fresh || context != keptContext) {
+      String version = Gl.string(Gl.call("glGetString", "PI", 0x1F02 /* GL_VERSION */));
+      // OpenGL ES 1 has no framebuffer objects to read a texture with, and a multisampled buffer is not copied into one.
+      if (version == null || version.startsWith("OpenGL ES-") || get(0x80A8 /* GL_SAMPLE_BUFFERS */) != 0) {
+        readEach = true;
+        return false;
+      }
+      es3 = !version.startsWith("OpenGL ES 2");
+    }
+    int target = es3 ? 0x8CA8 /* GL_READ_FRAMEBUFFER */ : 0x8D40 /* GL_FRAMEBUFFER */;
+    int framebuffer = get(es3 ? 0x8CAA /* GL_READ_FRAMEBUFFER_BINDING */ : 0x8CA6 /* GL_FRAMEBUFFER_BINDING */);
+    if (framebuffer != 0) Gl.call("glBindFramebuffer", "VII", target, 0);
+    int source = es3 ? get(0x0C02 /* GL_READ_BUFFER */) : GL_BACK;
+    if (source != GL_BACK) Gl.call("glReadBuffer", "VI", GL_BACK);
+    int bound = get(0x8069 /* GL_TEXTURE_BINDING_2D */);
+    boolean failed = false;
+    forget();
+    if (fresh) {
+      // The same texture again for a window that changed its size; a new one in a context that does not have it.
+      int name = kept != 0 && ((int) Gl.call("glIsTexture", "II", kept) & 0xff) != 0 ? kept : KEPT_NAMES.incrementAndGet();
+      Gl.call("glBindTexture", "VII", 0x0DE1 /* GL_TEXTURE_2D */, name);
+      // No mipmaps, so that the texture is complete whatever its size (it is only ever a framebuffer's attachment).
+      Gl.call("glTexParameteri", "VIII", 0x0DE1, 0x2801 /* GL_TEXTURE_MIN_FILTER */, 0x2600 /* GL_NEAREST */);
+      Gl.call("glCopyTexImage2D", "VIIIIIIII", 0x0DE1, 0, get(0x0D55 /* GL_ALPHA_BITS */) > 0 ? 0x1908 /* GL_RGBA */ : 0x1907 /* GL_RGB */,
+          0, 0, width, height, 0);
+      kept = name;
+      keptWidth = width;
+      keptHeight = height;
+      keptEs3 = es3;
+      proven = false;
+      failed = (int) Gl.call("glGetError", "I") != 0;  // no texture with a made-up name here, or none of this format
+    } else {
+      Gl.call("glBindTexture", "VII", 0x0DE1, kept);
+      Gl.call("glCopyTexSubImage2D", "VIIIIIIII", 0x0DE1, 0, 0, 0, 0, 0, width, height);
+    }
+    Gl.call("glBindTexture", "VII", 0x0DE1, bound);
+    if (source != GL_BACK) Gl.call("glReadBuffer", "VI", source);
+    if (framebuffer != 0) Gl.call("glBindFramebuffer", "VII", target, framebuffer);
+    keptContext = context;
+    if (failed) {
+      readEach = true;
+      return false;
+    }
+    // Another context reads the texture: it sees only what this one has handed to the GPU.
+    Gl.call("glFlush", "V");
+    keptOpaque = opaque;
+    unread = true;
+    return true;
+  }
+
+  /**
+   * The frame the last swap kept, read now, or null when it was read already or cannot be. Any thread: a context of its
+   * own, which shares the app's textures, reads it on a thread of its own, whatever the app's thread does meanwhile.
+   */
+  private synchronized Bitmap latest() {
+    if (settled != null) {
+      Bitmap last = settled;
+      settled = null;
+      return last;
+    }
+    if (closed || !unread) return null;
+    unread = false;
+    boolean[] read = {false};
+    MemorySegment px = pixels(keptWidth, keptHeight);
+    CompletableFuture.runAsync(() -> {
+      try (Arena a = Arena.ofConfined()) {
+        MemorySegment d = Gl.address(display), none = MemorySegment.NULL;
+        if (reader != 0 && readerKept != kept) {  // the texture of a context that shares nothing with the one before
+          Gl.call("eglDestroyContext", "IPP", d, Gl.address(reader));
+          reader = 0;
+        }
+        if (reader == 0) {
+          MemorySegment version = a.allocateFrom(ValueLayout.JAVA_INT, 0x3098 /* EGL_CONTEXT_CLIENT_VERSION */, keptEs3 ? 3 : 2, 0x3038 /* EGL_NONE */);
+          reader = address(Gl.call("eglCreateContext", "PPPPP", d, Gl.address(config), Gl.address(keptContext), version));
+          readerKept = kept;
+        }
+        if (readerSurface == 0) {
+          MemorySegment one = a.allocateFrom(ValueLayout.JAVA_INT, 0x3057 /* EGL_WIDTH */, 1, 0x3056 /* EGL_HEIGHT */, 1, 0x3038 /* EGL_NONE */);
+          readerSurface = address(Gl.call("eglCreatePbufferSurface", "PPPP", d, Gl.address(config), one));
+        }
+        MemorySegment surface = Gl.address(readerSurface);
+        if (reader != 0 && readerSurface != 0 && (int) Gl.call("eglMakeCurrent", "IPPPP", d, surface, surface, Gl.address(reader)) != 0) {
+          MemorySegment name = a.allocate(ValueLayout.JAVA_INT);
+          Gl.call("glGenFramebuffers", "VIP", 1, name);
+          Gl.call("glBindFramebuffer", "VII", 0x8D40 /* GL_FRAMEBUFFER */, name.get(ValueLayout.JAVA_INT, 0));
+          Gl.call("glFramebufferTexture2D", "VIIIII", 0x8D40, 0x8CE0 /* GL_COLOR_ATTACHMENT0 */, 0x0DE1 /* GL_TEXTURE_2D */, kept, 0);
+          if ((int) Gl.call("glCheckFramebufferStatus", "II", 0x8D40) == 0x8CD5 /* GL_FRAMEBUFFER_COMPLETE */) {
+            Gl.call("glReadPixels", "VIIIIIIP", 0, 0, keptWidth, keptHeight, 0x1908 /* GL_RGBA */, 0x1401 /* GL_UNSIGNED_BYTE */, px);
+            read[0] = (int) Gl.call("glGetError", "I") == 0;
+          }
+          Gl.call("glBindFramebuffer", "VII", 0x8D40, 0);
+          Gl.call("glDeleteFramebuffers", "VIP", 1, name);
+        }
+        Gl.call("eglReleaseThread", "I");
+      }
+    }, r -> new Thread(r, "apksim-egl-window").start()).join();
+    if (!read[0]) {
+      readEach = true;  // this frame is lost; the next ones are read as they are swapped
+      return null;
+    }
+    LATER.incrementAndGet();
+    return picture(keptWidth, keptHeight, keptOpaque);
+  }
+
+  /**
+   * The window is closing, or its display may end: the frame nobody has read is read while it can be, into a picture of
+   * its own (the pool's go with the window).
+   */
+  private synchronized void settle() {
+    Bitmap last = unread ? latest() : null;
+    if (last != null) settled = last.copy(Bitmap.Config.ARGB_8888, false);
+  }
+
+  /** A newer frame is here: the one kept before it is of no use to anyone. */
+  private void forget() {
+    unread = false;
+    if (settled != null) settled.recycle();
+    settled = null;
   }
 
   /** A device's window takes its view's new size with the first buffer after a swap. */
@@ -219,14 +428,22 @@ public final class EglWindow {
 
   // ---------------------------------------------------------------- the frame
 
+  /** {@link #pixels} for a frame of this size. */
+  private MemorySegment pixels(int width, int height) {
+    if (pixels != null && pixels.capacity() != width * height * 4) {
+      DirectBuffers.free(pixels);
+      pixels = null;
+    }
+    if (pixels == null) pixels = ByteBuffer.allocateDirect(width * height * 4);
+    return MemorySegment.ofBuffer(pixels.clear());
+  }
+
   /**
-   * The window's picture, with the context's state as it was. The pixels go in as they are: a window's colours are
+   * The picture of what glReadPixels put in {@link #pixels}. The pixels go in as they are: a window's colours are
    * premultiplied by its alpha, as a Bitmap's are. GL's first row is the bottom one.
    */
-  private Bitmap read(boolean opaque) {
-    if (pixels == null) pixels = ByteBuffer.allocateDirect(width * height * 4);
+  private Bitmap picture(int width, int height, boolean opaque) {
     MemorySegment px = MemorySegment.ofBuffer(pixels.clear());
-    if (!readPixels(px, width, height)) return null;
     int alpha = opaque ? 0xff000000 : 0;
     int[] top = new int[width];
     int[] bottom = new int[width];

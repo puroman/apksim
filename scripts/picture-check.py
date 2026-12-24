@@ -5,7 +5,11 @@ instances take the same steps on testapks/picture-fixture, one with HWUI as Robo
 which draws all of every frame), and after each step the screens must be the same to the pixel. Where the picture is on
 the screen alone the frames must be such partial ones, and where a blur, a layer or an effect shows it too, whole ones.
 
-    scripts/picture-check.py [--stock]     macOS; about a minute. --stock checks HWUI as shipped, which fails"""
+Every frame is drawn, as with a window (-Dapksim.lazyRaster=false): headless, frames that nothing shows are not, and there
+would be one frame a step to count. --unseen leaves that as it is and compares the screens alone: each is then drawn for
+its screenshot, from the pictures that came since the last one.
+
+    scripts/picture-check.py [--stock] [--unseen]     macOS; about a minute. --stock checks HWUI as shipped, which fails"""
 from pathlib import Path
 import concurrent.futures
 import os
@@ -116,8 +120,10 @@ def pixels(path):
 failed = 0
 OUT.mkdir(parents=True, exist_ok=True)
 with concurrent.futures.ThreadPoolExecutor(2) as both:
-    stock = both.submit(Instance, "stock", "--jvm", "-Dapksim.hwui=stock")
-    ours = both.submit(Instance, "ours", *(["--jvm", "-Dapksim.hwui=stock"] if "--stock" in sys.argv else []))
+    unseen = "--unseen" in sys.argv
+    drawn = [] if unseen else ["--jvm", "-Dapksim.lazyRaster=false"]
+    stock = both.submit(Instance, "stock", "--jvm", "-Dapksim.hwui=stock", *drawn)
+    ours = both.submit(Instance, "ours", *(["--jvm", "-Dapksim.hwui=stock"] if "--stock" in sys.argv else []), *drawn)
     stock, ours = stock.result(), ours.result()
     try:
         last = None
@@ -130,7 +136,9 @@ with concurrent.futures.ThreadPoolExecutor(2) as both:
                 wrong.append("the screen is not what a whole redraw shows")
             if alone and want == last:
                 wrong.append("the picture did not change")
-            if alone and got < max(1, pictures - 1) or alone is False and got:  # two pictures may meet in one frame
+            if unseen:
+                pass  # one frame a step, for the screenshot
+            elif alone and got < max(1, pictures - 1) or alone is False and got:  # two pictures may meet in one frame
                 wrong.append(f"{got} of {pictures} frames repainted the picture alone")
             failed += bool(wrong)
             last = want

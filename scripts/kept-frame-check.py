@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks that a view's GL frames are right for whatever asks for pixels while nothing shows the screen (EglWindow,
-rendering.md "Window surfaces"), on testapks/glframe-fixture: a TextureView whose frame K is one colour, so a picture
-says which frame it shows. Headless with -Dapksim.lazyRaster=true, the frames are kept on the GPU and not drawn;
+rendering.md "Window surfaces" and "Frames that nothing shows"), on testapks/glframe-fixture: a TextureView whose
+frame K is one colour, so a picture says which frame it shows. Headless, the frames are kept on the GPU and not drawn;
 each consumer starts on such a screen and must get the current frame at once, every later one while it watches, and
 leave the screen undrawn again when it goes:
 
@@ -80,7 +80,7 @@ class Instance:
         self.adb = f"localhost:{free_port()}" if ADB else None
         options = ["--adb", self.adb.split(":")[1]] if ADB else []
         with self.log.open("w") as f:
-            self.app = subprocess.Popen([str(ROOT / "apksim"), "--no-defaults", "--headless", "--gles", "on", "--jvm", "-Dapksim.lazyRaster=true", "--control", "auto", *options, str(APK)],
+            self.app = subprocess.Popen([str(ROOT / "apksim"), "--no-defaults", "--headless", "--gles", "on", "--control", "auto", *options, str(APK)],
                                         stdout=f, stderr=subprocess.STDOUT, env=self.env)
         self.wait(lambda text: "glframefixture: ready" in text, 90)
         self.port = int(re.search(r"control\D+(?:127\.0\.0\.1:)?(\d{4,5})\b", self.text())[1])

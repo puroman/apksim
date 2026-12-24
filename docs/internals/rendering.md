@@ -34,8 +34,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   its draw's order in the frame, each with two bitmaps (HWUI may still be drawing the last frame's); past 32 draw sites
   of one shader in a window, and in test runs past 32 draws (nothing moves slots on), HWUI's CPU shader
   draws the rest. The slots are free again at each recording of a window (`TrackedRuntimeShader.recording`), not at each
-  frame: a window is recorded in its traversal, and `fast-drag` runs ~40 of those before a frame, `lazyRaster` any
-  number; each took a new slot, waiting for the GPU, and then the CPU drew (`gpu-check.py --metal`). A software Canvas (`Canvas(bitmap)`) draws at once and shares one bitmap per shader; a Picture's canvas,
+  frame: a window is recorded in its traversal, and `fast-drag` runs ~40 of those before a frame, a screen that nothing shows
+  ("Frames that nothing shows") any number; each took a new slot, waiting for the GPU, and then the CPU drew (`gpu-check.py --metal`). A software Canvas (`Canvas(bitmap)`) draws at once and shares one bitmap per shader; a Picture's canvas,
   which records for later, goes to the CPU. A node that does not clip to its bounds is not clipped to them (a glow past
   a card's edge), but a clip the app set inside it still bounds the shaded area (a clip that contains the node's
   bounds, mapped back through the canvas matrix, counts as none); strokes are padded by half their width times the miter limit or sqrt(2) for square caps.
@@ -329,8 +329,8 @@ way to swap (a library's own `eglSwapBuffers`) can end there too. Windows native
   display before that (above): the grid of swaps goes on unless one came a whole interval late, so a sleep that ends a few ms
   late (3-7 ms on a busy Mac) does not add up. With a restart at 4 ms a view that draws all the time had 48 frames a second
   at a cap of 60.
-- *While nothing shows the screen* (`Host.unseen`: `-Dapksim.lazyRaster=true`, headless with no stream, recording or shared
-  surface) a view's frame is kept and not read. `keep` copies it at the swap into a texture of the app's context, on the
+- *While nothing shows the screen* (`Host.unseen`: headless with no stream, recording or shared surface, "Frames that nothing
+  shows" below) a view's frame is kept and not read. `keep` copies it at the swap into a texture of the app's context, on the
   GPU (`glCopyTexSubImage2D`, then `glFlush`), with the read framebuffer, read buffer and texture binding put back. The window's
   own buffer stays as it is, so an app that draws over its last frame (`EGL_SWAP_BEHAVIOR` `EGL_BUFFER_PRESERVED`) sees no
   difference; two buffers swapped in turn would not do for it. What wants the view's picture (`VideoSurfaces.picture` and
@@ -341,11 +341,7 @@ way to swap (a library's own `eglSwapBuffers`) can end there too. Windows native
   (`settle`). The texture's name is one no `glGenTextures` gives out, so another context that swaps the window has it
   only if it shares it (`glIsTexture`), and gets one of its own otherwise. The first frame kept is read at once: if that
   fails, or the context is OpenGL ES 1, or the buffer is multisampled, or making the texture left a GL error, the
-  window's frames are read at each swap as before (`readEach`). `stats` says what became of the frames
-  (`glFrames=READ/KEPT/LATER`: read at their swap, kept, and of those read later) and how many frames HWUI drew (`drawn=`);
-  `scripts/kept-frame-check.py` (testapks/glframe-fixture) asks for the picture each way there is: `shot`, `adb screencap`,
-  a stream, `record start` and `adb screenrecord`, the last two of which had no frames on such a screen (`MjpegRecorder`
-  takes presented frames too, and `Host.deferRaster` did not ask for it). Measured on an M-series Mac, a TextureView about 230 px square
+  window's frames are read at each swap as before (`readEach`). Measured on an M-series Mac, a TextureView about 230 px square
   on a 1080 by 2400 screen, drawn 110-120 times a second from JavaScript: 51% of a core with every frame read and drawn,
   18% so (15% in a quiet minute), of which the app's own threads are a third.
 - *The main thread* is told once of the frames that came since it last heard (`VideoSurfaces.publish`, for video and the camera
@@ -391,6 +387,27 @@ native code, with a readback of its own (native.md "Native EGL").
    take a tap (native.md "Flutter", which lists what is missing). `flutter-check.py` exercises text, scrolling and
    accessibility on `testapks/flutter-fixture`, and LocalSend's journey passes. Next: animations and scrolling at 120 Hz,
    then the other three pinned journeys.
+
+## Frames that nothing shows
+
+Headless, with no stream (`FrameStream`), screen recording, shared surface or window, a frame is recorded and not drawn
+(`Host.deferRaster`, `HwRenderer.recordOnly`): the app's traversal, its draw callbacks and its display lists are as always, and
+HWUI rasterizes nothing. What asks for pixels draws the last frame first (`flushRaster`: `shot`, `UiAutomation.takeScreenshot`,
+`adb screencap`, a skin's screenshot, a stream as it starts). A view's GL frames are kept on the GPU meanwhile ("Window
+surfaces"). This was `-Dapksim.lazyRaster=true`, for crawls; it is the default now, and `-Dapksim.lazyRaster=false` draws every
+frame (read at each frame: a standby has its launch's options only from the hand-off on).
+- `fps` and `frames` measure drawn frames, so the first of them makes every frame drawn from then on (`Host.measured`).
+  `stats`' `frames=` counts recorded frames too.
+- What takes the frames `HwRenderer` presents is what `deferRaster` asks for: the window, `FrameStream`, `SharedSurface`,
+  `FlightRecorder.screen` and `MjpegRecorder` (`record start` headless, `adb screenrecord`: without it a recording begun on
+  such a screen had no frames). `stats` says how many frames were drawn (`drawn=`) and what became of the views' GL frames
+  (`glFrames=READ/KEPT/LATER`: read at their swap, kept, and of those read later). `scripts/kept-frame-check.py`
+  (testapks/glframe-fixture) takes each of them, and `surfacewatch-check.sh` a late watcher of a still screen.
+- `picture-check.py` and `shadow-check.py` count drawn frames and run with `-Dapksim.lazyRaster=false`; `picture-check.py
+  --unseen` compares the screens with the default, where each screenshot draws the pictures that came since the last.
+- A frame nobody sees may start late: `parkPrecisely` sleeps once to its vsync and does not spin for the last 0.25 ms. The
+  window's `ThreadedRenderer` is not told of a pending frame (`ShadowSimViewRootImpl.notifyRendererOfFramePending`): it
+  has no surface here, and each scheduled traversal woke its thread for nothing.
 
 ## Rules
 - **Native memory counts towards collection** (`NativeMemory`, running instances on macOS via `phys_footprint` and on

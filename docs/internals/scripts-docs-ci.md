@@ -439,8 +439,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `shadow-check.py` (on a Mac only, by hand, starts its own two instances: a blurred path shadow and a hardware layer that did not
   change are not drawn again, and look as stock HWUI draws them, on `testapks/shadow-fixture`; rendering.md "What HWUI's CPU pipeline drew again"),
   `picture-check.py` (the same way: after each step on `testapks/picture-fixture` the screen is what stock HWUI draws, and a
-  TextureView's new picture was repainted alone where nothing else shows it), `kept-frame-check.py` (the same way, one instance of `testapks/glframe-fixture`, a TextureView
-  drawn with EGL: headless with `-Dapksim.lazyRaster=true` its frames are kept and not read, and `shot`, `adb screencap`, a frame stream, `record` and
+  TextureView's new picture was repainted alone where nothing else shows it; `--unseen`: with frames that nothing shows not
+  drawn, the screens alone), `kept-frame-check.py` (the same way, one instance of `testapks/glframe-fixture`, a TextureView
+  drawn with EGL: headless its frames are kept and not read, and `shot`, `adb screencap`, a frame stream, `record` and
   `adb screenrecord` each get the current frame and leave the screen undrawn again; after a resize, a rotation, from the
   background, with `EGL_BUFFER_PRESERVED`, after the surface or the context was destroyed, and with OpenGL ES 1, which
   reads each frame),

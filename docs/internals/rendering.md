@@ -124,7 +124,7 @@ The root of a window is recorded again only when it was invalidated (`HwRenderer
 it was in every frame, which damaged the whole window.
 
 `scripts/shadow-check.py` (testapks/shadow-fixture) compares both with stock HWUI: the same pixels, no blur computed on a
-still screen, no layer drawn again. `scripts/picture-check.py` (testapks/picture-fixture) takes some 90 steps with stock HWUI
+still screen, no layer drawn again. `scripts/picture-check.py` (testapks/picture-fixture) takes 110 steps with stock HWUI
 and without (scrolling, blurs, layers, effects, windows, the keyboard, dark mode, rotation): the same pixels after each, and
 the picture repainted alone where it may be. The fields the blur reads (the filter's sigma, style and matrix flag at 12, 16 and 20,
 `SkMask`'s) were read in the shipped library's `filterMask`, so only that build is patched, known by its `LC_UUID`. With

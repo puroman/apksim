@@ -326,7 +326,9 @@ way to swap (a library's own `eglSwapBuffers`) can end there too. Windows native
   over, or replaced when all are read. One replaced or resized is recycled after its last reader, as all are when the window is
   destroyed; the last one stays until its view goes.
 - *Every frame is read*, none dropped to save time: an app that draws on demand would lose its last one. Swaps are paced to the
-  display before that (above).
+  display before that (above): the grid of swaps goes on unless one came a whole interval late, so a sleep that ends a few ms
+  late (3-7 ms on a busy Mac) does not add up. With a restart at 4 ms a view that draws all the time had 48 frames a second
+  at a cap of 60.
 - *The main thread* is told once of the frames that came since it last heard (`VideoSurfaces.publish`, for video and the camera
   too): the view shows the latest. The post goes through a Handler of apksim's own. An app can clear its view's
   (`View.getHandler`), and with a post lost there the view heard of no later frame.

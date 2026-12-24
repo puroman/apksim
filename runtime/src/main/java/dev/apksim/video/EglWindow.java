@@ -107,13 +107,15 @@ public final class EglWindow {
   private static void awaitDisplay(long handle) {
     Long last = SWAPPED.get(handle);
     if (last == null) return;
-    long due = last + 1_000_000_000L / dev.apksim.Features.maxFps();
+    long interval = 1_000_000_000L / dev.apksim.Features.maxFps();
+    long due = last + interval;
     long now;
     while ((now = System.nanoTime()) < due && !Thread.currentThread().isInterrupted()) {
       java.util.concurrent.locks.LockSupport.parkNanos(due - now);
     }
-    // The grid goes on where it was unless the frame was late, so that a wakeup's jitter does not add up.
-    SWAPPED.replace(handle, now - due > 4_000_000L ? now : Math.min(due, now));
+    // The grid goes on where it was unless the frame came a whole interval late, as a display's does: neither a wakeup's
+    // jitter nor a frame a few ms late adds up (a sleep here ends 3-7 ms late on a busy Mac: 48 frames a second at 60).
+    SWAPPED.replace(handle, now - due > interval ? now : Math.min(due, now));
   }
 
   /** Waits for the display or room in the encoder without holding a lock. Returns the pbuffer to swap. */

@@ -28,6 +28,8 @@ class Instance:
         self.shots = OUT / name / "tmp"
         self.shots.mkdir(parents=True, exist_ok=True)
         with self.log.open("w") as f:
+            # Every frame is drawn, as with a window: headless, frames that nothing shows are not, and none would be counted.
+            options = (*options, "--jvm", "-Dapksim.lazyRaster=false")
             self.app = subprocess.Popen([str(ROOT / "apksim"), "--no-defaults", "--headless", "--control", "auto", *options, str(APK)],
                                         stdout=f, stderr=subprocess.STDOUT, env=env)
         end = time.time() + 90

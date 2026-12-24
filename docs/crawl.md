@@ -317,7 +317,7 @@ So each replay starts from the data the app had at its launch:
   exact same screen and UI signature) or uses a self-verifying warm `restart` (falling back to a full relaunch if the
   replayed screen's signature differs). A crash or abnormal exit on the way back gets its own finding with the
   return command in its path. The forward action keeps its observed destination. Plain walks (without `--base` or `--sweep`) run with GPU rendering, `--max-fps 30`,
-  `--audio off`, `--anim-scale 0` at launch, `-Dapksim.lazyRaster=true` (skip CPU raster until `shot`),
+  `--audio off`, `--anim-scale 0` at launch, no CPU raster until `shot` (the default headless: rendering.md "Frames that nothing shows"),
   `-Dapksim.fastTransitions=true`, combined `ui-tree` reads, in-process `wait-tree` waypoint waits, `fast-drag`,
   tree-quiet early exit in `settle` for continuously animating screens, a shared standby pool (`APKSIM_STANDBY_POOL`,
   default `2`, with `400 ms` spawn stagger), capped crawl JVM memory (`APKSIM_CRAWL_MEM=1`: `-Xms128m -Xmx512m`),

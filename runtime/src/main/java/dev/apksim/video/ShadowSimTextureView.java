@@ -52,7 +52,7 @@ public class ShadowSimTextureView extends ShadowTextureView {
       android.graphics.Matrix m = real.getTransform(null);
       int save = canvas.save();
       if (!m.isIdentity()) canvas.concat(m);
-      canvas.drawBitmap(picture, null, new Rect(0, 0, real.getWidth(), real.getHeight()), FILTER);
+      canvas.drawBitmap(PictureFrames.toDraw(real, canvas, picture), null, new Rect(0, 0, real.getWidth(), real.getHeight()), FILTER);
       canvas.restoreToCount(save);
     });
   }
@@ -98,6 +98,7 @@ public class ShadowSimTextureView extends ShadowTextureView {
   /** Runs as the view leaves its window: the listener hears the surface is gone, and so does the registry. */
   @Implementation
   protected void releaseSurfaceTexture() {
+    PictureFrames.gone(real);
     SurfaceTexture s = surface();
     reflector(TextureViewReflector.class, real).releaseSurfaceTexture();
     synchronized (canvasLock) {  // not around the listener, which may wait for the thread that draws

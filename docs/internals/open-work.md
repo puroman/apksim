@@ -72,7 +72,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `CanvasContext::computeDirtyRect`: age 1, flag 0), and HwRenderer skipped re-recording its root when the windows
   had not changed. But the damage HWUI collects was the whole screen on every frame of the test app (taps, typing,
   caret, fling): Compose draws everything outside a `graphicsLayer` into the full-screen `AndroidComposeView`'s own
-  display list, so any change re-records it. Only layer-property animations would get smaller damage.
+  display list, so any change re-records it. Only layer-property animations would get smaller damage. Done since for one case
+  that does not need HWUI's damage: a TextureView's new picture (rendering.md "What HWUI's CPU pipeline drew again").
 - AGSL drawn as a paint with `uniform shader` inputs runs on Metal when every input is an image BitmapShader (CLAMP,
   linear filter, no local matrix): the bitmaps are bound as textures sampled with clamped edges (self-test
   "input shaders"). Other inputs (gradients, nested runtime shaders) stay on

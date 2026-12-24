@@ -3121,7 +3121,7 @@ public class Host {
   }
 
   /** A view of this window lost its display list ({@link HwRenderer#lost}), perhaps since its traversal recorded it. */
-  static void displayListLost(View root) {
+  public static void displayListLost(View root) {
     Host h = current;
     if (h == null || h.hw == null || root == null || !Looper.getMainLooper().isCurrentThread()) return;
     h.hw.lost(root);

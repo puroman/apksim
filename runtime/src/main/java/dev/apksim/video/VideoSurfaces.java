@@ -338,11 +338,13 @@ public final class VideoSurfaces {
     e.main.post(() -> {
       e.posted.set(false);  // before the view is drawn: a picture that comes meanwhile posts again
       if (ENTRIES.get(surface) != e) return;
-      if (e.view instanceof TextureView) {
-        TextureView.SurfaceTextureListener l = ReflectionHelpers.getField(e.view, "mListener");
+      if (e.view instanceof TextureView view) {
+        TextureView.SurfaceTextureListener l = ReflectionHelpers.getField(view, "mListener");
         if (l != null) l.onSurfaceTextureUpdated(surface);
+        PictureFrames.arrived(view, e.picture);
+      } else {
+        e.view.invalidate();
       }
-      e.view.invalidate();
     });
     return true;
   }

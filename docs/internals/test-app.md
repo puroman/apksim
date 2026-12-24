@@ -148,6 +148,9 @@ so a failure on a newer runtime is either the platform's change (look it up in t
 - `testapks/shadow-fixture`: twelve cards that never change and a dot that moves for ever above them;
   `shadowfixture://show?shadow=S&layer=true` picks the shadow (`none`, `elevation`, `roundrect`, `path`) and puts the cards in a
   hardware layer. Built by its `build.sh`, the APK committed. `scripts/shadow-check.py` (rendering.md "What HWUI's CPU pipeline drew again").
+- `testapks/picture-fixture`: a TextureView with a new picture only when asked, on a scrolling page under two views that blur
+  it; `picturefixture://go?do=STEP&n=N` takes a step N times. Built by its `build.sh`, the APK committed.
+  `scripts/picture-check.py` (the same section).
 - `testapks/fd-fixture`: a small native library (`libfdfixture.so`) that opens, reads, writes and closes raw descriptors
   and tells which inode one has open, for `DescriptorOwnershipTest`. Built by its `build.sh` (needs the NDK) into the
   test app's `jniLibs`, committed there.

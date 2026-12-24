@@ -68,6 +68,7 @@ final class HwRenderer {
   private long lastPresent;
 
   HwRenderer(Context context, int w, int h) {
+    HwuiPatch.install();
     width = w;
     height = h;
     reader = dev.apksim.camera.ShadowSimImageReader.raster(w, h, 2);

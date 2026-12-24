@@ -88,6 +88,37 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `rgba` and `input` via `DirectBuffers.free` under per-buffer locks.
 - `gl/`: GLES20/30 and EGL14 on a real GLES (ANGLE) for offscreen rendering in test runs (see "GLES").
 
+## What HWUI's CPU pipeline drew again
+
+Robolectric's HWUI redraws the whole screen for every frame (open-work.md "Partial (damage-rect) redraw"), so what a still
+part of the screen costs is paid as long as anything on it moves. Two costs were an earlier frame's work done again.
+`HwuiPatch` (`native/hwuipatch.c`, `libhwuipatch`, macOS) takes both away by replacing two entries of the library's C++
+vtables, each found by the function it points to. `-Dapksim.hwui=stock` leaves the library as it is.
+
+- **The layer queue.** `CanvasContext` queues each hardware layer whose content changed, and the pipeline draws the queued
+  layers before the frame. `SkiaOpenGLPipeline::draw` and `SkiaVulkanPipeline::draw` then clear the queue;
+  `SkiaCpuPipeline::draw` does not (hwui-gpu-spike.md "Two bugs in the shipped library"), so a layer that changed once was
+  drawn again in every later frame, and its RenderNode stayed alive. The replacement for `renderLayersImpl`, the one method
+  that reads the queue, calls it and clears the queue, as `SkiaPipeline::renderLayers` does. A layer whose content changes in
+  each frame is still drawn in each.
+- **Blurred masks.** Skia keeps the blur of a rectangle or a round rectangle (`SkMaskCache`), but `Canvas.drawPath` with a
+  `BlurMaskFilter` is rasterized to a mask and blurred every time, also when the path is a round rectangle. That is how
+  React Native draws `boxShadow` with rounded corners. The blur depends on the mask's coverage, the filter and the matrix
+  without its translation, so the replacement for `SkBlurMaskFilterImpl::filterMask` keeps its result by those (128 bits of
+  hash for the coverage) and answers with a copy. A mask is stored the second time it is seen, so a shadow that changes in
+  each frame costs no memory; at most 16 MB and 128 masks are kept, and one that no frame asked for in 2 s goes when another
+  is stored. `shaders` ends with the counts (`blurred masks: 2258 kept, 0 computed, 1034 KB`).
+
+`scripts/shadow-check.py` (testapks/shadow-fixture) compares both with stock HWUI: the same pixels, no blur computed on a
+still screen, no layer drawn again. The fields the blur reads (the filter's sigma, style and matrix flag at 12, 16 and 20,
+`SkMask`'s) were read in the shipped library's `filterMask`, so only that build is patched, known by its `LC_UUID`. With
+another, HWUI stays as shipped and a line says `HWUI is not patched as expected`; `scripts/hwui-patch-check.py` (a quick
+check) fails when Robolectric brings one. More than 128 different path shadows on one screen push each other out, and
+none is kept.
+
+Not done: Linux, whose library has no symbol table to find the names in. What is left of a path's shadow is its rasterizing, a clip
+around the card in some toolkits, and the blend. Elevation shadows are not blurred masks and cost what they did.
+
 ## GPU fallbacks and shader profiles
 
 `GpuFallbacks` counts one decision to use HWUI per rejected paint draw, filtered bitmap scale or

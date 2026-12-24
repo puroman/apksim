@@ -194,7 +194,8 @@ Not done. What it needs, and what stopped it:
   (`-Dapksim.spike.clearLayerQueue=true` on the spike branch does it before every frame), at the price of
   rastering each dirty layer twice: on the owner's weather screen, three interleaved pairs, raster 7.4, 8.7 and
   5.9 ms without against 10.4, 6.6 and 6.0 ms with it. No gain outside the noise, so it is not proposed. The real
-  fix is the one line, in a rebuilt library; its gain is not measured.
+  fix is the one line, in a rebuilt library; its gain is not measured. Since then `HwuiPatch` clears the queue in the
+  library as shipped, on macOS (rendering.md "What HWUI's CPU pipeline drew again").
 - **Picture capture crashes on a queued layer whose surface is gone** (`recordLayers` calls
   `getSkiaLayer()->inverseTransformInWindow.mapPoint3d()` unchecked; `renderLayersImpl` checks). Every capture on
   the owner's layered screens died there, also with the queue flushed first. `scripts/spike/patch-capture.py`

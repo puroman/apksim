@@ -43,6 +43,7 @@ CHECKS = [
     ("JVM client check", ["scripts/client-check.sh", "--no-launch"]),
     ("Call-site check", ["scripts/check-call-sites.sh"]),
     ("Compat-table check", ["scripts/check-compat-table.sh"]),
+    ("HWUI patch library check", [sys.executable, "scripts/hwui-patch-check.py"]),
     ("Class-cache siblings check", ["scripts/check-class-cache-siblings.sh"]),
     ("Class-cache hints check", ["scripts/check-class-cache-hints.sh"]),
     # In CI the minified leg checks the APK's profile (scripts/ci-smoke.sh): these do not wait for the minified build.

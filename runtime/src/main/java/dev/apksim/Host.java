@@ -3977,7 +3977,7 @@ public class Host {
       }
       case "shaders" -> {
         return TrackedRuntimeShader.report() + " effects: runtime=" + dev.apksim.gpu.GpuEffects.runtimeEffects + " blur=" + dev.apksim.gpu.GpuEffects.otherEffects
-            + " | " + GpuFallbacks.report(false);
+            + " | " + GpuFallbacks.report(false) + HwuiPatch.report();
       }
       case "fps" -> {
         // Frames that reached the window since the last `fps`, and what each stage cost on average.

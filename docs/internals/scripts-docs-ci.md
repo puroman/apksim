@@ -377,6 +377,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   phone, and not when a view takes the key, on `testapks/focus-fixture`; control-commands.md, `touchmode`),
   `navbar-check.py` (on a Mac only, by hand, starts its own instances: the scrim behind the navigation bar with buttons and none with
   gestures, also changed while the app runs, on `testapks/navbar-fixture`; control-commands.md, `bars`),
+  `credentials-check.py` (by hand, starts its own instances, or `--serial` for a device: what Credential Manager answers without a provider, through the
+  framework and through androidx, on `testapks/credentials-fixture`; storage-and-device.md, `EmptyServices`),
   `known-gaps-check.py` (`--static` a CI quick check, the launches in ci-smoke's app leg and on the Mac: `testapks/gaps-fixture`'s
   ignored manifest declarations, first WebView page, SMS and recording, and native crashes say so, word for word as
   `apksim compat` does, and an app that meets none says nothing; a startup that ends on one suggests `--engine droidsim`; robolectric-overrides.md "Known gaps"),

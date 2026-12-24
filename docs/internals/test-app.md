@@ -4,6 +4,9 @@ Agent reference notes, moved out of AGENTS.md so they are read only when needed.
 code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's index says which.
 
 ## The test app
+- `testapks/credentials-fixture`: asks Credential Manager for everything an app can, through the framework's class and androidx's, and logs what came back and on which
+  executor. Two APKs, without (`plain`) and with (`play`) `credentials-play-services-auth`, built by its `build.sh` (the test app's Gradle wrapper, R8) and
+  committed. `scripts/credentials-check.py` (storage-and-device.md, `EmptyServices`).
 - `testapks/composeapp`: the test app, and the sample app Greenroom ships (each release's `apksim-testapp-VERSION.apk`).
   Material 3 Expressive (material3 1.5.0's `MaterialExpressiveTheme`, expressive motion, its own colour roles in
   `ui/theme/Color.kt`, generated from seed #6A3DE8 with the 2025 colour spec's expressive variant; edge to edge). Home

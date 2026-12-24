@@ -309,4 +309,18 @@ it; both also pass on an API 37 emulator (but for the shadow-only tests, skipped
 - `EmptyServices`: RestrictionsManager (an empty Bundle, no admin), the global search's searchables and LauncherApps' installer sessions (none), and
   TranslationManager, whose every request is refused at once as on a device without a translation service: `getOnDeviceTranslationSettingsActivityIntent` held
   its caller for the framework's 60 s, and a translator's callback never came.
+- Credential Manager (`EmptyServices.ShadowSimCredentialManager`, issue 1297) answers as a device on which no credential provider is set up. Robolectric's stand-in
+  never did, so an app's "Sign in with Google" waited for ever. The answers are AOSP's `CredentialManagerService`'s, which differ per call, and were compared with an API 36
+  AOSP emulator (its image has no provider):
+  | Call | Framework | androidx 1.6.0 |
+  | --- | --- | --- |
+  | `getCredential` | `TYPE_NO_CREDENTIAL` | `NoCredentialException` |
+  | `createCredential` | `TYPE_NO_CREATE_OPTIONS` | `CreateCredentialCustomException` |
+  | `prepareGetCredential` | a result with nothing in it, whose handle gives `TYPE_NO_CREDENTIAL` | the same |
+  | `clearCredentialState` | type `UNKNOWN` | `ClearCredentialUnknownException` |
+
+  They come on the app's executor, from a thread that is not the caller's. A signal cancelled beforehand gets no answer; cancelling after the call is too late. An origin or
+  allowed providers without their permission are a SecurityException. With `credentials-play-services-auth` in the app the answers are the same: from Android 14 on androidx
+  asks the system, and uses that library only for requests such as restore credentials, for which it finds no Play services here. `scripts/credentials-check.py`. Not done: an app's own
+  `CredentialProviderService` is not asked, and `isEnabledCredentialProviderService` is false.
 - `ViewConfiguration.hasPermanentMenuKey()` is false (`ShadowSimViewConfiguration`), as on every device with a navigation bar.

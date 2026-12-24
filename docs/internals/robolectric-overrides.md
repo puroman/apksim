@@ -559,7 +559,8 @@ first call on the manager then crashed. The answers below were compared with an 
   and their reports dropped), PackageInstaller's staged sessions, GnssCapabilities, the managed subscriptions policy, contact
   keys (the permission check, then nothing stored) and AutofillManager's user data and field classification (no service:
   empty). Values a test sets win. `VolumeKeys` answers `getSession2Tokens`.
-- `SystemFeatures` lists `android.software.midi` and `android.software.device_lock` for handhelds, as the emulator does.
+- `SystemFeatures` lists `android.software.midi` and `android.software.device_lock` for handhelds, as the emulator does, and
+  `android.software.credentials` for handhelds and watches, as AOSP's `handheld_core_hardware.xml` and `wearable_core_hardware.xml` do.
 - Left null: `app_search` (the platform's document index is not simulated; a service that failed every session would be no
   better) and `app_function`, which is indexed by it.
 - Not done: the app's own MidiDeviceService and MediaSession2 sessions are not listed; `createHintSession` accepts another

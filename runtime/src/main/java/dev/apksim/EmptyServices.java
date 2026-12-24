@@ -2,16 +2,34 @@ package dev.apksim;
 
 import android.app.SearchManager;
 import android.app.SearchableInfo;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.RestrictionsManager;
 import android.content.pm.LauncherApps;
 import android.content.pm.PackageInstaller;
+import android.credentials.ClearCredentialStateRequest;
+import android.credentials.CreateCredentialException;
+import android.credentials.CreateCredentialRequest;
+import android.credentials.CredentialManager;
+import android.credentials.GetCredentialException;
+import android.credentials.GetCredentialRequest;
+import android.credentials.IClearCredentialStateCallback;
+import android.credentials.ICreateCredentialCallback;
+import android.credentials.ICredentialManager;
+import android.credentials.IGetCredentialCallback;
+import android.credentials.IPrepareGetCredentialCallback;
+import android.credentials.PrepareGetCredentialResponseInternal;
+import android.credentials.RegisterCredentialDescriptionRequest;
+import android.credentials.UnregisterCredentialDescriptionRequest;
 import android.os.Binder;
 import android.os.Bundle;
+import android.os.CancellationSignal;
 import android.os.IBinder;
+import android.os.ICancellationSignal;
 import android.os.IRemoteCallback;
 import android.os.RemoteException;
 import android.os.ResultReceiver;
+import android.util.Log;
 import android.view.autofill.AutofillId;
 import android.view.translation.ITranslationManager;
 import android.view.translation.TranslationContext;
@@ -142,5 +160,103 @@ final class EmptyServices {
 
     @Override
     public void onTranslationFinished(boolean activityDestroyed, IBinder token, android.content.ComponentName name, int userId) {}
+  }
+
+  /**
+   * A device on which no credential provider is set up: each request gets the answer AOSP's CredentialManagerService
+   * gives when it finds none to ask, which is a different one per call. Robolectric's stand-in never answered, and a
+   * sign-in waited for ever (issue 1297). The framework's own client does the rest: the app's executor, and no answer
+   * for a signal cancelled beforehand. The app's own CredentialProviderService is not looked at.
+   */
+  @Implements(CredentialManager.class)
+  public static class ShadowSimCredentialManager {
+    @RealObject private CredentialManager real;
+
+    @Implementation
+    protected void __constructor__(Context context, ICredentialManager service) {
+      Shadow.invokeConstructor(CredentialManager.class, real, ClassParameter.from(Context.class, context),
+          ClassParameter.from(ICredentialManager.class, new NoCredentialProviders()));
+    }
+  }
+
+  private static final class NoCredentialProviders extends ICredentialManager.Default {
+    private static final String NONE = "No credentials available on this device.";
+    private final IBinder binder = new Binder();
+
+    private interface Answer {
+      void send() throws RemoteException;
+    }
+
+    /** On a thread that is not the caller's, as a device answers on a binder thread; what the app throws there is logged. */
+    private static ICancellationSignal answer(Answer answer) {
+      Thread thread = new Thread(() -> {
+        try {
+          answer.send();
+        } catch (RemoteException | RuntimeException e) {
+          Log.w("JavaBinder", "Caught a RuntimeException from the binder stub implementation.", e);
+        }
+      }, "apksim-credentials");
+      thread.setDaemon(true);
+      thread.start();
+      return CancellationSignal.createTransport();  // cancelling now is too late, as on a device: the answer is on its way
+    }
+
+    private static void checkGet(GetCredentialRequest request) {
+      if (request.getOrigin() != null) PermissionGuards.need("android.permission.CREDENTIAL_MANAGER_SET_ORIGIN");
+      if (request.getCredentialOptions().stream().anyMatch(o -> !o.getAllowedProviders().isEmpty())) {
+        PermissionGuards.need("android.permission.CREDENTIAL_MANAGER_SET_ALLOWED_PROVIDERS");
+      }
+    }
+
+    @Override
+    public IBinder asBinder() {
+      return binder;
+    }
+
+    @Override
+    public ICancellationSignal executeGetCredential(GetCredentialRequest request, IGetCredentialCallback callback, String pkg) {
+      checkGet(request);
+      return answer(() -> callback.onError(GetCredentialException.TYPE_NO_CREDENTIAL, NONE));
+    }
+
+    /** Not an error: a response without results, whose handle then gives TYPE_NO_CREDENTIAL. */
+    @Override
+    public ICancellationSignal executePrepareGetCredential(GetCredentialRequest request, IPrepareGetCredentialCallback callback,
+        IGetCredentialCallback getCallback, String pkg) {
+      checkGet(request);
+      boolean mayQuery = PermissionGuards.granted("android.permission.CREDENTIAL_MANAGER_QUERY_CANDIDATE_CREDENTIALS");
+      return answer(() -> callback.onResponse(new PrepareGetCredentialResponseInternal(mayQuery, null, false, false, null)));
+    }
+
+    @Override
+    public ICancellationSignal executeCreateCredential(CreateCredentialRequest request, ICreateCredentialCallback callback, String pkg) {
+      if (request.getOrigin() != null) PermissionGuards.need("android.permission.CREDENTIAL_MANAGER_SET_ORIGIN");
+      return answer(() -> callback.onError(CreateCredentialException.TYPE_NO_CREATE_OPTIONS, "No create options available."));
+    }
+
+    /** "UNKNOWN" is the service's word, not ClearCredentialStateException.TYPE_UNKNOWN. */
+    @Override
+    public ICancellationSignal clearCredentialState(ClearCredentialStateRequest request, IClearCredentialStateCallback callback, String pkg) {
+      return answer(() -> callback.onError("UNKNOWN", "No credentials available on this device"));
+    }
+
+    @Override
+    public boolean isEnabledCredentialProviderService(ComponentName name, String pkg) {
+      if (!name.getPackageName().equals(pkg)) {
+        throw new IllegalArgumentException("provided component name does not match does not match requesting component");
+      }
+      return false;
+    }
+
+    /** Off by default on a device (DeviceConfig). */
+    @Override
+    public void registerCredentialDescription(RegisterCredentialDescriptionRequest request, String pkg) {
+      throw new UnsupportedOperationException("Feature not supported");
+    }
+
+    @Override
+    public void unregisterCredentialDescription(UnregisterCredentialDescriptionRequest request, String pkg) {
+      throw new UnsupportedOperationException("Feature not supported");
+    }
   }
 }

@@ -119,7 +119,7 @@ public class Host {
   private int postInputFrames;
   /** Remaining simulated ms of unpaced transition fast-forward (-Dapksim.fastTransitions=true, headless crawls). */
   private long fastTransitionMs;
-  /** True when -Dapksim.lazyRaster=true skipped HWUI rasterization on the latest frame; flushed on demand by `shot`. */
+  /** The latest frame was recorded and not drawn, as nothing showed it ({@link #deferRaster}); what asks for pixels draws it. */
   private boolean rasterDirty;
   /** Inspect's revision of the last fast tree computed (Settle.check, `wait-tree`, `ui-tree fast`), reused by an immediate `ui-tree fast`. */
   private long settledTreeRev = -1;
@@ -1211,10 +1211,14 @@ public class Host {
    * consecutive frames stay on the 120 Hz grid / display vsync. Exits immediately on input or control commands.
    */
   private void parkPrecisely(long deadline) {
+    // A frame nothing shows may start late by what the timer adds: one sleep, and no spinning.
+    boolean unseen = deferRaster();
     while (wakeCount.get() == turnWakes && (heldQuery != null || Control.QUEUE.isEmpty())) {
       long rem = deadline - System.nanoTime();
       if (rem <= 0) return;
-      if (rem > 1_200_000L) {
+      if (unseen) {
+        LockSupport.parkNanos(rem);
+      } else if (rem > 1_200_000L) {
         LockSupport.parkNanos(rem - 900_000L);
       } else if (rem > 300_000L) {
         LockSupport.parkNanos(rem - 200_000L);
@@ -3410,14 +3414,17 @@ public class Host {
     return capAllowsFrame(lastRenderMs);
   }
 
+  /** `fps` or `frames` was asked: they measure drawn frames, so from then on every frame is drawn. */
+  private volatile boolean measured;
+
   /**
-   * -Dapksim.lazyRaster=true, and nothing shows the screen now: no window, stream, recording (`record`, a flight
-   * recording's screen) or shared surface, which are all that take the frames HwRenderer presents. Frames are then
-   * recorded and not drawn; what asks for pixels (`shot`, a screenshot, a new stream) draws the last one then
-   * ({@link #flushRaster}).
+   * Whether nothing shows the screen now: no window, stream, recording (`record`, a flight recording's screen) or shared
+   * surface, which are all that take the frames HwRenderer presents. Frames are then recorded and
+   * not drawn; what asks for pixels (`shot`, a screenshot, a new stream) draws the last one then ({@link #flushRaster}).
+   * -Dapksim.lazyRaster=false: every frame is drawn (read here: a standby has its launch's options from the hand-off on).
    */
   private boolean deferRaster() {
-    return !firstFrame && Boolean.getBoolean("apksim.lazyRaster")
+    return !firstFrame && !measured && !"false".equals(System.getProperty("apksim.lazyRaster"))
         && !SimWindow.displayAvailable() && !FrameStream.active() && !FlightRecorder.screen && !MjpegRecorder.recording()
         && !SharedSurface.active();
   }
@@ -4159,6 +4166,7 @@ public class Host {
         return b.toString();
       }
       case "frames" -> {
+        measured = true;
         String held = " | off-vsync frames=" + offVsyncFrames + " held for their vsync=" + heldForVsync;
         offVsyncFrames = heldForVsync = 0;
         return hw.frameIntervals() + " | " + SimWindow.vsyncStats() + held + " | " + GpuFallbacks.report(true);
@@ -4171,6 +4179,7 @@ public class Host {
             + " | " + GpuFallbacks.report(false) + HwuiPatch.report();
       }
       case "fps" -> {
+        measured = true;
         // Frames that reached the window since the last `fps`, and what each stage cost on average.
         long now = System.nanoTime();
         double secs = (now - windowStart) / 1e9;

@@ -173,7 +173,7 @@ so a failure on a newer runtime is either the platform's change (look it up in t
 - `testapks/glframe-fixture`: a TextureView that a thread draws with EGL, frame K in one colour, so a picture says which
   frame it shows; `glframefixture://go?do=STEP&n=N` draws frames, runs, resizes, sets `EGL_BUFFER_PRESERVED`, destroys the
   surface or the context first, and starts again with OpenGL ES 1, 2 or 3. Built by its `build.sh`, the APK committed.
-  `scripts/kept-frame-check.py` (rendering.md "Window surfaces").
+  `scripts/kept-frame-check.py` (rendering.md "Frames that nothing shows").
 - `testapks/shadow-fixture`: twelve cards that never change and a dot that moves for ever above them;
   `shadowfixture://show?shadow=S&layer=true` picks the shadow (`none`, `elevation`, `roundrect`, `path`) and puts the cards in a
   hardware layer. Built by its `build.sh`, the APK committed. `scripts/shadow-check.py` (rendering.md "What HWUI's CPU pipeline drew again").

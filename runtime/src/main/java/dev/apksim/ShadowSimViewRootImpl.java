@@ -47,6 +47,14 @@ public class ShadowSimViewRootImpl extends ShadowViewRootImpl {
   }
 
   /**
+   * ViewRootImpl tells its renderer's thread of every traversal it schedules, so that the thread's own animations go on
+   * while the main thread is busy. That renderer draws nothing here: a window has no surface, and the frame is
+   * {@link HwRenderer}'s. Waking its thread was a system call in every frame of every animation, for nothing.
+   */
+  @Implementation
+  protected void notifyRendererOfFramePending() {}
+
+  /**
    * Called by View.cleanupDraw alone, once it has discarded the display list of a view that is detached or hidden: a
    * recording of the window that no frame has shown yet refers to it ({@link Host#displayListLost}).
    */

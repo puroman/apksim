@@ -164,7 +164,7 @@ final class HwRenderer {
 
   /**
    * Records each drawn window's display list (clearing dirty flags and running Compose's draw phase) without
-   * syncing or rasterizing pixels on HWUI/Metal. Used in headless crawls (`-Dapksim.lazyRaster=true`), where pixels
+   * syncing or rasterizing pixels on HWUI/Metal. Used headless while nothing shows the screen (Host.deferRaster), where pixels
    * are only needed when `shot` runs (which then calls {@link #draw} once).
    */
   void recordOnly(List<View> roots) {

@@ -37,8 +37,8 @@ import org.robolectric.util.ReflectionHelpers;
  * over the focused element (a ViewOverlay of the window's root view, so it shows in screenshots).
  *
  * <p>Simplified: the traversal is the tree's own order (a depth-first walk of what Nodes sees), not TalkBack's
- * top-to-bottom, left-to-right sort of siblings; a clickable view's children merge into it, a Compose node arrives merged
- * as Compose published it.
+ * top-to-bottom, left-to-right sort of siblings. Which nodes are stops is TalkBack's rule ({@link ScreenReaderTree}); a
+ * Compose node arrives merged as Compose published it.
  */
 final class ScreenReader {
   private ScreenReader() {}
@@ -49,6 +49,7 @@ final class ScreenReader {
   private static final String SERVICE_PACKAGE = "dev.apksim.screenreader";
   private static final String SERVICE_CLASS = "dev.apksim.screenreader.ScreenReaderService";
   private static final String ROLE_KEY = "AccessibilityNodeInfo.roleDescription";
+  private static final String UNLABELED = "Unlabeled";  // TalkBack's word for a control it cannot name
   private static final int LOG_LIMIT = 500;
 
   private static volatile boolean on;
@@ -343,51 +344,27 @@ final class ScreenReader {
     List<View> reported = AccessibleWindows.reported(Host.rootViews());
     List<Stop> out = new ArrayList<>();
     if (reported.isEmpty()) return out;
-    List<View> top = List.of(reported.get(reported.size() - 1));
-    List<Nodes.Node> nodes = new ArrayList<>();
-    List<Integer> depths = new ArrayList<>();
-    Nodes.walkDepth(top, (n, d) -> {
-      nodes.add(n);
-      depths.add(d);
-    });
-    boolean[] mergedAway = new boolean[nodes.size()];
-    for (int i = 0; i < nodes.size(); i++) {
-      Nodes.Node n = nodes.get(i);
-      int depth = depths.get(i);
-      if (mergedAway[i]) continue;  // read with the stop above
-      AccessibilityNodeInfo info = n.info;
-      if (!info.isVisibleToUser() || !info.isImportantForAccessibility() || hidden(n.host)) continue;
-      boolean acts = info.isClickable() || info.isLongClickable() || info.isCheckable() || info.isEditable();
-      List<String> inner = new ArrayList<>();
-      boolean merges = n.virtualId == AccessibilityNodeProvider.HOST_VIEW_ID && (info.isClickable() || info.isScreenReaderFocusable());
-      if (merges) {
-        // A clickable view's labelled children are read with it, as a screen reader merges them.
-        for (int j = i + 1; j < nodes.size() && depths.get(j) > depth; j++) {
-          Nodes.Node c = nodes.get(j);
-          AccessibilityNodeInfo ci = c.info;
-          if (ci.isClickable() || ci.isLongClickable() || ci.isCheckable() || ci.isEditable() || ci.isScreenReaderFocusable()) {
-            // its own stop, as on a device: not merged, and what is under it is its own
-            int cd = depths.get(j);
-            while (j + 1 < nodes.size() && depths.get(j + 1) > cd) j++;
-            continue;
-          }
-          mergedAway[j] = true;
-          String t = label(c);
-          if (!t.isEmpty() && ci.isVisibleToUser()) inner.add(t);
-        }
-      }
-      boolean labelled = !label(n).isEmpty() || !inner.isEmpty();
-      if (!(labelled || acts || info.isScreenReaderFocusable())) continue;
+    ScreenReaderTree tree = new ScreenReaderTree(reported.get(reported.size() - 1));
+    int[] with = tree.readWith();
+    for (int i = 0; i < with.length; i++) {
+      if (with[i] != i) continue;
+      Nodes.Node n = tree.nodes.get(i);
       Rect r = new Rect();
-      info.getBoundsInScreen(r);
+      n.info.getBoundsInScreen(r);
       if (r.width() <= 0 || r.height() <= 0) continue;
-      out.add(new Stop(n, r, says(n, inner)));
+      List<String> inner = new ArrayList<>();  // the labels below it that are no stops of their own
+      for (int j = i + 1; j < with.length; j++) {
+        String t = with[j] == i ? label(tree.nodes.get(j)) : "";
+        if (!t.isEmpty()) inner.add(t);
+      }
+      String says = says(n, inner);
+      out.add(new Stop(n, r, says.isEmpty() ? UNLABELED : says));
     }
     return out;
   }
 
   /** Whether a view or an ancestor hides its descendants from accessibility (importantForAccessibility noHideDescendants). */
-  private static boolean hidden(View host) {
+  static boolean hidden(View host) {
     for (Object p = host; p instanceof View v; p = v.getParent()) {
       if (v.getImportantForAccessibility() == View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS) return true;
     }
@@ -410,7 +387,7 @@ final class ScreenReader {
     if (label.isEmpty() && !inner.isEmpty()) label = String.join(", ", inner);
     if (label.isEmpty() && i.isEditable() && !n.hint().isEmpty()) label = n.hint();
     if (label.isEmpty() && (i.isClickable() || i.isEditable() || i.isCheckable() || className(i).endsWith("ImageView"))) {
-      label = "Unlabeled";  // TalkBack's word for a control it cannot name
+      label = UNLABELED;
     }
     if (!label.isEmpty()) parts.add(label.replace('\n', ' '));
     String role = role(i);

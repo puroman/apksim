@@ -120,6 +120,9 @@ so a failure on a newer runtime is either the platform's change (look it up in t
   `org.bouncycastle.jce.provider.BouncyCastleProvider`, which it puts in the place of the platform's; built by its `build.sh` (D8, aapt2,
   unsigned), the APK committed. `scripts/library-fixture-check.sh` (translator-and-caches.md "The runtime's
   libraries").
+- `testapks/reader-fixture`: a scrolled column of what a screen reader stops on and what it reads with something else: a
+  clickable card with focusable rows in it, a focusable row of texts, a text whose two links are nodes of its own, a
+  control with no name. Built by its `build.sh`, the APK committed. `scripts/screenreader-check.py` (control-commands.md, `screenreader`).
 - `testapks/split-fixture`: an app delivered as splits, `split-fixture.apks` in bundletool's layout (base-master plus
   config.de, config.xhdpi, config.arm64_v8a, config.x86_64 and a code-only `feature` split): its German greeting, its
   xhdpi value, its native library and its `Feature` class are each only in a split, so the base alone throws before

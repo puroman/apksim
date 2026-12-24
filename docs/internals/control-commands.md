@@ -261,9 +261,7 @@ issue 805): an opt-in screen reader for testing accessibility without a device. 
 does under TalkBack (`isEnabled`, `isTouchExplorationEnabled`, one enabled spoken-feedback service, state and touch-exploration
 listeners called; Robolectric's `ShadowAccessibilityManager`), so apps and Compose publish their semantics as for a screen
 reader; `off` reverses it (not while a test's UiAutomation keeps accessibility on). `next`/`previous`/`first`/`last` move one
-focus through the topmost accessibility window's elements in tree order (visible, important for accessibility, not under
-noHideDescendants, labelled or actionable; a clickable view's labelled children merge into it, Compose nodes arrive merged as
-Compose published them) and reply `#index [l,t,r,b] "utterance"`; `activate` performs ACTION_CLICK on the focus (a double
+focus through the topmost accessibility window's stops in tree order and reply `#index [l,t,r,b] "utterance"`; `activate` performs ACTION_CLICK on the focus (a double
 tap); `traversal` lists every stop (a missing label shows as "Unlabeled", a wrong order as the sequence). An utterance reads
 as TalkBack's: label (content description, else text, else a field's hint, else merged children), role, state, then "double tap
 to activate". `log [N]` returns what was said and announced, each `#seq kind "text"` with kind focus, activate, announcement,
@@ -272,8 +270,18 @@ window (title change), toast or live (a live region changed: its event has no te
 views' labels, a provider's node only its own; a region hidden from accessibility says nothing, and one that says what it
 said last is not logged again; `ui-inspect-check.py` on `apksim://own-nodes?bars=live`), also echoed to stderr as `[apksim] screen reader: ...`. `outline` (on by default) draws a blue rectangle over the focus
 in a ViewOverlay of the window's root view, so it shows in `shot` (it does not follow later layout changes until focus moves or
-`outline on` is called again). No speech engine: utterances are text only. Simplified: no
-TalkBack sort of siblings by position, no gestures, headings/links navigation or reading controls. Test runs (`adb shell apksim`) do not
+`outline on` is called again). Which nodes are stops is TalkBack's own rule (`ScreenReaderTree`, issue 1359;
+`AccessibilityNodeInfoUtils.shouldFocusNode` in github.com/google/talkback): one that is focusable, clickable, long-clickable or
+marked as screen reader focusable, or an item of a list or scroller, when it says something itself or through children
+that are none of these, or has no children; and any other node with a text or state that has no such one above it. So a
+focusable, labelled child of a clickable card is a stop and not read with the card, a focusable row without a label is
+read as its texts, and a scroller around them is none. Considered are visible nodes, not under noHideDescendants: the
+views that are important for accessibility, as the system gives a service no others, and a provider's nodes, those it
+marks important if it marks any (Compose, Flutter), else all (the links ExploreByTouchHelper makes of a text's spans, as
+React Native does, say nothing about it). `scripts/screenreader-check.py` on `testapks/reader-fixture`.
+No speech engine: utterances are text only. Simplified: no
+TalkBack sort of siblings by position, no gestures, headings/links navigation or reading controls, and a child that is off the screen does not count for the one
+around it. Test runs (`adb shell apksim`) do not
 route it yet.
 `thermal [none|light|moderate|severe|critical|emergency|shutdown]` (`Thermal`, issue 149): PowerManager's thermal status,
 NONE at launch; `addThermalStatusListener(Executor, listener)` registers (Robolectric's shadow covered only the one-argument

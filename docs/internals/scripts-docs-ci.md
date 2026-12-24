@@ -390,6 +390,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   the control channel and its token, exit statuses, and the startup hint's text in its three sources. Without
   `--offline` it drives the test app in the real droidsim, in an instance of its own; status 0 and a `skipped` line where the CLI or
   droidsim is not there already: it installs, downloads and accepts nothing. Not in CI),
+  `screenreader-check.py` (by hand, starts its own instance: the stops of `testapks/reader-fixture`, in order, and a link activated;
+  control-commands.md, `screenreader`),
   `split-fixture-check.sh` (ci-smoke's app leg, and the Mac: `testapks/split-fixture`'s archive repacked as `.xapk`,
   `.apkm` and a folder, each launched `--locale de-DE` to its first frame, the base alone refused, and with adb on the
   PATH `adb install-multiple` of the running set and of another build; a launch that fails prints the fixture's lines

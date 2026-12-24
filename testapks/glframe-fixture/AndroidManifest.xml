@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- GL frame fixture (scripts/kept-frame-check.py), built by build.sh beside it: a TextureView that a thread draws with EGL. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.apksim.glframefixture" android:versionCode="1" android:versionName="1">
+  <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="36"/>
+  <application android:label="GL frame fixture" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+    <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop"
+        android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboardHidden">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN"/>
+        <category android:name="android.intent.category.LAUNCHER"/>
+      </intent-filter>
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW"/>
+        <category android:name="android.intent.category.DEFAULT"/>
+        <category android:name="android.intent.category.BROWSABLE"/>
+        <data android:scheme="glframefixture"/>
+      </intent-filter>
+    </activity>
+  </application>
+</manifest>

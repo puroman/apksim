@@ -60,6 +60,7 @@ if [[ -n "$GLES" ]]; then  # msaaresolve.c does its work for one build only, who
   broken="$(sed -n 's/^#define BROKEN "\(.*\)"$/\1/p' "$ROOT/native/msaaresolve.c")"
   echo "ANGLE ${build:-of an unknown build}: $([[ -n "$broken" && "$build" == *"$broken"* ]] && echo "the one msaaresolve.c is for" || echo "not the one msaaresolve.c is for, so its tests say nothing of it")"
 fi
+"$ROOT/scripts/mixed-egl-check.sh" || fail=1
 echo "== ANGLE's shaders kept between launches"
 "$ROOT/scripts/gl-cache-check.sh" || fail=1
 echo "== stack overflow"

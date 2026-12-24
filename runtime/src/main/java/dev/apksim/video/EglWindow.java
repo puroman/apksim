@@ -92,11 +92,37 @@ public final class EglWindow {
     if (w != null) w.time = ns;
   }
 
-  /** Before a swap: waits while an encoder has more pictures than its app takes from it. No lock is held, so that all else goes on. */
-  public static void awaitRoom(long handle) {
+  /** Shown windows (including stand-ins), by handle and the System.nanoTime() their last swap counts as. */
+  private static final Map<Long, Long> SWAPPED = new ConcurrentHashMap<>();
+
+  public static void shown(long handle) {
+    SWAPPED.put(handle, System.nanoTime());
+  }
+
+  /**
+   * On a device a shown window's eglSwapBuffers waits until the display has taken an earlier frame. A pbuffer's returns at once,
+   * so a render thread that draws all the time (GLSurfaceView's default) kept a core busy with thousands of
+   * frames a second. The rate is the instance's (120, --max-fps).
+   */
+  private static void awaitDisplay(long handle) {
+    Long last = SWAPPED.get(handle);
+    if (last == null) return;
+    long due = last + 1_000_000_000L / dev.apksim.Features.maxFps();
+    long now;
+    while ((now = System.nanoTime()) < due && !Thread.currentThread().isInterrupted()) {
+      java.util.concurrent.locks.LockSupport.parkNanos(due - now);
+    }
+    // The grid goes on where it was unless the frame was late, so that a wakeup's jitter does not add up.
+    SWAPPED.replace(handle, now - due > 4_000_000L ? now : Math.min(due, now));
+  }
+
+  /** Waits for the display or room in the encoder without holding a lock. Returns the pbuffer to swap. */
+  public static long beforeSwap(long handle) {
+    awaitDisplay(handle);
     EglWindow w = WINDOWS.get(handle);
     InputSurface input = w == null ? null : InputSurface.of(w.texture);
     if (input != null) input.awaitRoom();
+    return w == null ? handle : w.pbuffer;
   }
 
   /**
@@ -108,8 +134,15 @@ public final class EglWindow {
     if (w != null) w.present();
   }
 
+  /** Native EGL may be destroying a pbuffer or passing the wrong display. Only our own window needs closing. */
+  public static void destroying(long handle, long display) {
+    EglWindow w = WINDOWS.get(handle);
+    if (w != null && w.display == display) close(handle);
+  }
+
   /** The app destroys surface [handle] (which the caller does): forgets it. The view keeps its last picture, as on a device. */
   public static void close(long handle) {
+    SWAPPED.remove(handle);
     EglWindow w = WINDOWS.remove(handle);
     if (w == null) return;
     w.free();
@@ -124,7 +157,10 @@ public final class EglWindow {
   /** The display of these [windows] ended, and its surfaces with it. An eglTerminate while others use the display ends nothing. */
   public static void closeAll(List<EglWindow> windows) {
     for (EglWindow w : windows) {
-      if (WINDOWS.remove(w.handle, w)) w.free();
+      if (WINDOWS.remove(w.handle, w)) {
+        SWAPPED.remove(w.handle);
+        w.free();
+      }
     }
   }
 

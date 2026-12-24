@@ -145,12 +145,14 @@ so a failure on a newer runtime is either the platform's change (look it up in t
   committed. `scripts/known-gaps-check.py` (robolectric-overrides.md "Known gaps").
 - `testapks/focus-fixture`: a grid of three rows of three focusable Views that log which one is focused or clicked; only
   `cell12` handles a key itself, the up arrow. Built by its `build.sh`, the APK committed. `scripts/focus-check.py` (control-commands.md, `touchmode`).
+- `testapks/picture-fixture`: a TextureView with a new picture only when asked, on a scrolling page under two views that blur
+  it; `picturefixture://go?do=STEP&n=N` takes a step N times. Built by its `build.sh`, the APK committed.
+  `scripts/picture-check.py` (rendering.md, the same section as the next one).
 - `testapks/shadow-fixture`: twelve cards that never change and a dot that moves for ever above them;
   `shadowfixture://show?shadow=S&layer=true` picks the shadow (`none`, `elevation`, `roundrect`, `path`) and puts the cards in a
   hardware layer. Built by its `build.sh`, the APK committed. `scripts/shadow-check.py` (rendering.md "What HWUI's CPU pipeline drew again").
-- `testapks/picture-fixture`: a TextureView with a new picture only when asked, on a scrolling page under two views that blur
-  it; `picturefixture://go?do=STEP&n=N` takes a step N times. Built by its `build.sh`, the APK committed.
-  `scripts/picture-check.py` (the same section).
+- `testapks/navbar-fixture`: one colour from edge to edge, target SDK 36; `navbarfixture://show?icons=light` and `?contrast=false`
+  change what it asks of the navigation bar. Built by its `build.sh`, the APK committed. `scripts/navbar-check.py` (control-commands.md, `bars`).
 - `testapks/fd-fixture`: a small native library (`libfdfixture.so`) that opens, reads, writes and closes raw descriptors
   and tells which inode one has open, for `DescriptorOwnershipTest`. Built by its `build.sh` (needs the NDK) into the
   test app's `jniLibs`, committed there.
@@ -229,6 +231,6 @@ com.google.android.support:wearable reads the crown through (below 1 it reports 
 (`DeviceControls.naturalRotation`): Robolectric calls it turned, and the library then moves the buttons a quarter turn.
 See the fixture README for commands.
 `MeasureActivity` shows what Health Services' client is told (health-services.md).
-`ExerciseActivity` runs an exercise with that client.
+`ExerciseActivity` runs an exercise with that client, and `PassiveActivity` follows the day.
 `CounterTile`, `ClockTile`, `BrokenTile` and `DeepTile` are its tiles (wear-tiles.md).
 `EagerTile` is one more, which asks for an update of itself in every request.

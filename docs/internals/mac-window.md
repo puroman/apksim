@@ -75,7 +75,9 @@ slot and the Wi-Fi/battery `W-60` to `W-16` point slot at the current zoom (`dev
 8 points right or the right icons 8 points left of an overlapping camera (clamped clear of the clock). Streamed
 bars use the device density instead, with the same distances in dp.
 The Mac and app clipboards stay in sync both ways. http(s)/mailto links the
-app opens outside itself go to the Mac's browser/mail app. A browser sign-in comes back (issue 336,
+app opens outside itself go to the Mac's browser/mail app. The app's PackageManager finds a browser for any http(s) VIEW
+(`InstallState.standInBrowser`: Chrome's package, behind the app's own filters and other apps'), when its `<queries>` let
+it see one, as on a device; starting the page needs no `<queries>`. A browser sign-in comes back (issue 336,
 `DeviceControls.openOnHost`): a web link with a `redirect_uri`/`redirect_url` that one of the app's own VIEW/BROWSABLE
 filters takes (a custom scheme; an https App Link never: `ASWebAuthenticationSession` needs an Associated Domains entitlement for its host, so it goes the way below, issue 436) runs in `ASWebAuthenticationSession`
 (`SimWindow.webAuth`), in the Mac window and in a beamed instance (its window is hidden, not absent), and the callback

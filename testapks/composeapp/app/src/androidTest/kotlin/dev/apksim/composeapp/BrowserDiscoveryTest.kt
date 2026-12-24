@@ -4,10 +4,12 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -32,6 +34,8 @@ class BrowserDiscoveryTest {
       Uri.parse("http://www.example.com"),
       Uri.parse("https://www.example.com"),
       Uri.fromParts("http", "", null), // AppAuth's BrowserSelector
+      Uri.parse(PAGE),
+      Uri.parse("http://127.0.0.1:8080/"),
     )
     for (data in probes) for (browsable in listOf(false, true)) {
       @Suppress("DEPRECATION")
@@ -47,7 +51,52 @@ class BrowserDiscoveryTest {
     assertTrue(tabs.isEmpty())
   }
 
+  /** What a library asks before it opens a page (expo-web-browser: the Custom Tabs intent for the page itself). */
+  @Test fun aPageResolvesToTheBrowser() {
+    assumeTrue(Build.FINGERPRINT == "robolectric")
+    val page = Uri.parse(PAGE)
+    // As CustomTabsIntent.Builder makes it: a VIEW with a session, none here.
+    val tab = probe(page, false)
+      .putExtras(Bundle().apply { putBinder("android.support.customtabs.extra.SESSION", null) })
+      .putExtra("android.support.customtabs.extra.TITLE_VISIBILITY", 1)
+    val asked = mapOf(
+      "VIEW" to probe(page, false),
+      "BROWSABLE" to probe(page, true),
+      "Custom Tabs" to tab,
+      "its package" to Intent(tab).setPackage(BROWSER),
+    )
+    for ((name, intent) in asked) {
+      @Suppress("DEPRECATION")
+      for (flags in listOf(0, PackageManager.MATCH_DEFAULT_ONLY)) {
+        val found = pm.queryIntentActivities(intent, flags).map { it.activityInfo.packageName }
+        assertEquals("$name, flags $flags", listOf(BROWSER), found)
+        assertEquals("$name, flags $flags", BROWSER, pm.resolveActivity(intent, flags)?.activityInfo?.packageName)
+      }
+      assertEquals(name, BROWSER, intent.resolveActivityInfo(pm, 0)?.packageName)
+      assertEquals(name, BROWSER, intent.resolveActivity(pm)?.packageName)
+    }
+  }
+
+  /** The app's own link filters come before it, and it takes nothing but web pages. */
+  @Test fun onlyWhatABrowserTakes() {
+    assumeTrue(Build.FINGERPRINT == "robolectric")
+    val own = InstrumentationRegistry.getInstrumentation().targetContext.packageName
+    for (link in listOf("https://unbrowsable.example.com/a", "apksim://composeapp/trips")) {
+      assertEquals(link, own, pm.resolveActivity(probe(Uri.parse(link), false), 0)?.activityInfo?.packageName)
+    }
+    val others = listOf("mailto:a@example.com", "tel:5550100", "geo:0,0", "market://details?id=x", "ftp://example.com/a")
+      .map { probe(Uri.parse(it), false) } +
+      Intent(Intent.ACTION_EDIT, Uri.parse(PAGE)) +
+      probe(Uri.parse(PAGE), false).setPackage("com.example.missing")
+    for (intent in others) assertNull("$intent", pm.resolveActivity(intent, 0))
+  }
+
   @Test fun probesResolveToABrowser() = check()
 
   @Test fun againAfterTheDeviceWasReset() = check()
+
+  private companion object {
+    const val BROWSER = "com.android.chrome"
+    const val PAGE = "https://some.host/path?query=1"
+  }
 }

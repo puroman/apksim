@@ -13,8 +13,11 @@ import java.util.Map;
 final class MeasureService extends HealthServices.Service {
   private static final int GET_API_VERSION = 1, REGISTER = 2, UNREGISTER = 3, GET_CAPABILITIES = 4;
 
-  /** Each callback with the reading it last heard, NaN for none yet; guarded by this. */
-  private final Map<IBinder, Float> callbacks = new LinkedHashMap<>();
+  /** What a callback last heard; the reading is NaN while there is none. */
+  private record Told(int availability, float bpm) {}
+
+  /** Each callback with what it last heard, null for nothing yet; guarded by this. */
+  private final Map<IBinder, Told> callbacks = new LinkedHashMap<>();
   private final Outbox outbox = new Outbox();
 
   MeasureService() {
@@ -74,18 +77,17 @@ final class MeasureService extends HealthServices.Service {
   /** Tells each callback what it has not heard: whether there is a reading, and the reading. */
   void heartRateChanged() {
     synchronized (this) {
-      float bpm = Sensors.heartRate();
-      boolean none = Float.isNaN(bpm);
+      Told now = new Told(HealthServices.heartRateAvailability(), HealthServices.heartRate());
       callbacks.replaceAll((callback, told) -> {
-        if (told == null || none != told.isNaN()) availability(callback, none ? HealthData.ACQUIRING : HealthData.AVAILABLE);
-        if (!none && (told == null || told != bpm)) reading(callback, bpm);
-        return bpm;
+        if (told == null || told.availability != now.availability) availability(callback, now.availability);
+        if (!Float.isNaN(now.bpm) && (told == null || told.bpm != now.bpm)) reading(callback, now.bpm);
+        return now;
       });
     }
     outbox.send();
   }
 
-  /** Between tests. */
+  /** Between tests, and when the permission is gone: a measure callback has no event for that. */
   synchronized void close() {
     callbacks.clear();
   }

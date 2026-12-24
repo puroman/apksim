@@ -24,12 +24,8 @@ import android.app.sdksandbox.SandboxedSdk;
 import android.app.sdksandbox.SdkSandboxManager;
 import android.app.sdksandbox.SharedPreferencesUpdate;
 import android.bluetooth.BluetoothDevice;
-import android.content.ComponentName;
 import android.content.Intent;
-import android.content.IntentFilter;
-import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
-import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ParceledListSlice;
 import android.content.pm.ShortcutInfo;
@@ -79,7 +75,6 @@ import android.os.storage.operations.FileOperationRequest;
 import android.os.storage.operations.FileOperationResult;
 import android.os.storage.operations.sources.AppDataFileSource;
 import android.util.ArrayMap;
-import android.util.Patterns;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -88,9 +83,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.regex.Pattern;
 import org.robolectric.RuntimeEnvironment;
-import org.robolectric.Shadows;
 
 /**
  * System services Robolectric publishes no binder for, so that getSystemService gave null where a device has the
@@ -186,53 +179,21 @@ final class SimServices {
     @Override public void updateCustomGameModeConfiguration(String pkg, GameModeConfiguration c, int user) { manage(); }
   }
 
-  /**
-   * App Links: the web hosts of a package's links, none verified and none chosen by the user. apksim verifies no
-   * assetlinks.json (a web link the app opens goes to the browser), which is also how a device starts after an install.
-   */
+  /** App Links: what a user's state is comes from {@link AppLinks}, which `pm set-app-links` writes. */
   private static final class Domains extends IDomainVerificationManager.Default {
     private static final String AGENT = "android.permission.DOMAIN_VERIFICATION_AGENT";
     private static final String SELECTION = "android.permission.UPDATE_DOMAIN_VERIFICATION_USER_SELECTION";
-    private static final Pattern HOST = Pattern.compile("(\\*\\.)?" + Patterns.DOMAIN_NAME.pattern());
 
     private static void need(String permission) {
       require(permission, "Caller " + Process.myUid() + " does not hold " + permission);
     }
 
     @Override public DomainVerificationUserState getDomainVerificationUserState(String pkg, int user) {
-      PackageInfo info;
       try {
-        info = app().getPackageManager().getPackageInfo(pkg, PackageManager.GET_ACTIVITIES | PackageManager.MATCH_DISABLED_COMPONENTS);
+        return AppLinks.userState(pkg, user);
       } catch (PackageManager.NameNotFoundException e) {
         throw new ServiceSpecificException(DomainVerificationManager.INTERNAL_ERROR_NAME_NOT_FOUND, pkg);
       }
-      Map<String, Integer> hosts = new ArrayMap<>();
-      if (info.activities != null) {
-        for (ActivityInfo a : info.activities) {
-          for (IntentFilter f : filters(new ComponentName(a.packageName, a.name))) {
-            if (!isWebLink(f)) continue;
-            for (int i = 0; i < f.countDataAuthorities(); i++) {
-              String host = f.getDataAuthority(i).getHost();
-              if (HOST.matcher(host).matches()) hosts.put(host, DomainVerificationUserState.DOMAIN_STATE_NONE);
-            }
-          }
-        }
-      }
-      return new DomainVerificationUserState(UUID.nameUUIDFromBytes(pkg.getBytes(StandardCharsets.UTF_8)), pkg,
-          UserHandle.of(user), true, hosts);
-    }
-
-    private static List<IntentFilter> filters(ComponentName activity) {
-      try {
-        return Shadows.shadowOf(app().getPackageManager()).getIntentFiltersForActivity(activity);
-      } catch (IllegalArgumentException e) {
-        return List.of();  // one of another app's that apksim made without filters
-      }
-    }
-
-    private static boolean isWebLink(IntentFilter f) {
-      return f.hasAction(Intent.ACTION_VIEW) && f.hasCategory(Intent.CATEGORY_BROWSABLE) && f.hasCategory(Intent.CATEGORY_DEFAULT)
-          && (f.hasDataScheme("http") || f.hasDataScheme("https"));
     }
 
     @Override public List<String> queryValidVerificationPackageNames() { need(AGENT); return List.of(); }

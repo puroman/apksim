@@ -208,6 +208,12 @@ modes_device() {
     -e class dev.apksim.composeapp.CameraTest#theCameraFeaturesFollowTheOption,dev.apksim.composeapp.CameraTest#cameraManagerListsABackAndAFrontCameraOrNone \
     -- --camera off
   python3 scripts/ci-no-skips.py tests/junit-camera-off.xml 2
+  # Inline mocks with a space in the state folder's path, as in a Mac's "Application Support" (JvmAgent's jar is there)
+  mkdir -p "tests/state folder"
+  python3 scripts/instrument.py --apksim "$INST" app.apk test.apk \
+    --xml tests/junit-mocks-space.xml -e class dev.apksim.composeapp.MockkTest \
+    -- --jvm "-Djava.io.tmpdir=/work/state folder"
+  python3 scripts/ci-no-skips.py tests/junit-mocks-space.xml 10
   # Simulated microphone
   python3 scripts/instrument.py --apksim "$INST" app.apk test.apk \
     --xml tests/junit-mic.xml -e mic synthetic \

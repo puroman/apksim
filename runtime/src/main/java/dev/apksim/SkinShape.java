@@ -177,7 +177,8 @@ final class SkinShape {
     }
   }
 
-  /** Each window's insets state, as it arrives from the window session, gets the skin's cutout and corners. */
+  /** Each window's insets state, as it arrives from the window session, gets the skin's cutout and corners, and whether
+   *  the navigation bar needs a scrim. */
   @Implements(value = InsetsController.class, isInAndroidSdk = false)
   public static class ShadowSimInsetsController {
     @RealObject private InsetsController controller;
@@ -185,6 +186,7 @@ final class SkinShape {
     @Implementation
     protected boolean onStateChanged(InsetsState state) {
       into(state);
+      SystemBars.scrim(state);
       return Shadow.directlyOn(controller, InsetsController.class, "onStateChanged", ClassParameter.from(InsetsState.class, state));
     }
   }

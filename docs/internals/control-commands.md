@@ -351,8 +351,9 @@ turns, so a command whose turns take over two minutes is refused.
 On a watch, `ShadowSimInputManagerGlobal` lists the encoder with an `AXIS_SCROLL` range. `Host.dispatchWheel`
 sets both the event ID and Robolectric's separate device reference. `apksim://rotary` checks both directions
 and the framework scroll factors across device switches in `ci-smoke.sh`.
-`whs [distance METRES|calories KCAL]` (a watch's Health Services, health-services.md: the exercise in progress, or an
-amount covered or burned now). `ambient [on [burnin] [lowbit]|off]` (Wear OS
+`whs [distance METRES|calories KCAL|floors N|heart-rate off-body|unavailable|auto|gps unavailable|no-gnss|acquiring|tethered|auto|asleep|awake|fall]`
+(a watch's Health Services, health-services.md: the exercise in progress, an amount covered or burned now, why a sensor has
+no reading, or what the wearer does). `ambient [on [burnin] [lowbit]|off]` (Wear OS
 ambient mode through `com.google.android.wearable.compat.WearableActivityController`, apksim's stand-in for the watch's shared
 library, which androidx.wear.ambient finds; never entered unless asked). `burnin` and `lowbit` are what the display asks of an
 ambient screen (`EXTRA_BURN_IN_PROTECTION`, `EXTRA_LOWBIT_AMBIENT`, `ConfigurationDetails`; Wear Compose's
@@ -388,7 +389,11 @@ system does for the window's behaviour: BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE (l
 the app for 2.25 s with the insets unchanged, anything else calls the window's `show` (a device's `IWindow.showInsets`),
 and the deprecated show-by-touch behaviour (legacy flags without IMMERSIVE) shows them on any touch. Test runs keep
 Robolectric's no bars unless `--status-bar`/`--nav-bar` ask for them, reset at each test's setup; a test's
-`executeShellCommand("apksim bars ...")` changes them for that test (`SystemBarsTest`). The test app's
+`executeShellCommand("apksim bars ...")` changes them for that test (`SystemBarsTest`). Behind three buttons an app that
+draws from edge to edge gets Android's contrast scrim, unless it turned `setNavigationBarContrastEnforced` off, and with
+gestures none: SystemUI marks the gesture bar's insets FLAG_SUPPRESS_SCRIM (`config_navBarNeedsScrim`, off in the gesture
+overlay) and DecorView draws none then; Robolectric's insets lack the flag, so `SystemBars.scrim` sets it on each window's
+insets state (`scripts/navbar-check.py`, its colours an API 36 emulator's). The test app's
 `apksim://systembars` screen shows its insets ("bars: status=48 nav=48") and has buttons that hide the bars each way.
 The Android Keystore (`SimKeyStore`, provider "AndroidKeyStore": KeyStore including `KeyStore.Entry` methods
 `getEntry`/`setEntry`/`entryInstanceOf` without entry passwords, AES/HMAC KeyGenerator, EC/RSA
@@ -470,8 +475,8 @@ erase with each slot's `<slot>.device/` (its /sdcard and Settings values, `SlotD
 `scripts/ctl.py list` / `ctl.py [@PID|@PORT|@APKNAME] CMD [ARGS] [';' CMD...]` finds running instances by themselves
 (each writes `work/tmp/<pid>/control.port`, and `launch.info` with APK, device and launch owner); `--control auto` takes a free port.
 `ctl.py` (for a chain of commands) and `drive.py` print the length instead of the text of `type`, `type64`, `autofill fill`,
-`devpush` (not its package), the last word (the extras) of `system deliver|result|bind|broadcast`, a `key` that types, `clipboard set` and `auth`: the list the
-instance's own log line uses (`CommandLog`), plus the last two. A `key` that types (`CommandLog.typingKey`: letters, digits, symbols, Space, the number pad,
+`devpush` (not its package), the last word (the extras) of `system deliver|result|bind|broadcast`, a `key` that types, `clipboard set` and `auth`: the instance's
+own log line (`CommandLog`) hides the same ones. A `key` that types (`CommandLog.typingKey`: letters, digits, symbols, Space, the number pad,
 Shift and Alt; the flight recorder's rule for a password field too) is `key (1 characters)`, its modifiers left out, since a password also comes a key at a
 time: UiAutomation's `injectInputEvent` (Maestro's `inputText`) and `adb shell input keyevent` (issue 1129). A line a key tells the length, as `type` does.
 Enter, Delete, Tab, Back, arrows and anything with `ctrl` or `meta` are shown as sent. The reply to a character no key is named by

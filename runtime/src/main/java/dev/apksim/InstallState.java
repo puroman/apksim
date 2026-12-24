@@ -118,12 +118,14 @@ final class InstallState {
   static final String BROWSER = "com.android.chrome";
 
   /**
-   * A browser, as an emulator image has one: a package whose activity answers the VIEW probes browser-detecting code sends (a
-   * web link, with or without BROWSABLE), so `queryIntentActivities` and `resolveActivity` find it. OAuth SDKs (Auth0's
-   * WebAuthProvider, AppAuth) ask for one before they start and stop with "no compatible browser" otherwise (issue
-   * 236). A launch for it leaves the app, so Host hands it to the Mac's browser (DeviceControls.openOnHost). It has no
-   * CustomTabsService, so those SDKs fall back to a plain VIEW launch. Not for an app that is itself a browser
-   * (its own filters resolve first).
+   * A browser, as a device with Chrome has one: a package whose activity takes a VIEW of any web page, so
+   * `queryIntentActivities` and `resolveActivity` find it. OAuth SDKs (Auth0's WebAuthProvider, AppAuth) ask for one
+   * before they start and stop with "no compatible browser" otherwise (issue 236), and expo-web-browser asks with the
+   * very intent it is about to start. A launch for it leaves the app, so Host hands it to the Mac's browser
+   * (DeviceControls.openOnHost). It has no CustomTabsService, so those SDKs fall back to a plain VIEW launch.
+   *
+   * <p>It stands behind every other activity (priority -1): the app's own link filters come first, and Host asks for the
+   * apps this one cannot see before it ({@link #isStandIn}).
    */
   private static void standInBrowser(Application app) {
     try {
@@ -134,6 +136,13 @@ final class InstallState {
       } catch (android.content.pm.PackageManager.NameNotFoundException e) {
         // not there yet
       }
+      android.content.IntentFilter web = new android.content.IntentFilter(android.content.Intent.ACTION_VIEW);
+      web.addCategory(android.content.Intent.CATEGORY_DEFAULT);
+      web.addCategory(android.content.Intent.CATEGORY_BROWSABLE);
+      web.addDataScheme("http");
+      web.addDataScheme("https");
+      web.setPriority(-1);
+      if (!seesBrowser(app, web)) return;
       android.content.pm.PackageInfo pi = new android.content.pm.PackageInfo();
       pi.packageName = BROWSER;
       pi.versionName = "130.0.0.0";
@@ -143,45 +152,61 @@ final class InstallState {
       pi.applicationInfo.name = "Chrome";
       pi.applicationInfo.enabled = true;
       pi.applicationInfo.flags = android.content.pm.ApplicationInfo.FLAG_SYSTEM;
-      android.content.pm.ActivityInfo ai = new android.content.pm.ActivityInfo();
-      ai.packageName = BROWSER;
-      ai.name = "com.google.android.apps.chrome.Main";
-      ai.exported = true;
-      ai.enabled = true;
-      ai.applicationInfo = pi.applicationInfo;
-      pi.activities = new android.content.pm.ActivityInfo[] {ai};
       org.robolectric.shadows.ShadowPackageManager spm = org.robolectric.Shadows.shadowOf(pm);
       spm.addPackage(pi);
-      android.content.ComponentName cn = new android.content.ComponentName(BROWSER, ai.name);
-      android.content.IntentFilter f = new android.content.IntentFilter(android.content.Intent.ACTION_VIEW);
-      f.addCategory(android.content.Intent.CATEGORY_DEFAULT);
-      f.addCategory(android.content.Intent.CATEGORY_BROWSABLE);
-      f.addDataScheme("http");
-      f.addDataScheme("https");
-      spm.addActivityIfNotPresent(cn);
-      // Robolectric cannot attach intent filters to an activity added this way, so the probes browser-detecting code
-      // sends are answered by intent: AppAuth's BrowserSelector (VIEW + BROWSABLE on `http:` and example.com), Auth0's
-      // (the same without the category), https for either.
-      android.net.Uri[] urls = {android.net.Uri.parse("http://www.example.com"), android.net.Uri.parse("https://www.example.com"),
-          android.net.Uri.parse("http://example.com"), android.net.Uri.parse("https://example.com"),
-          android.net.Uri.fromParts("http", "", null), android.net.Uri.fromParts("https", "", null)};  // AppAuth's "http:"
-      for (android.net.Uri url : urls) {
-        for (boolean browsable : new boolean[] {false, true}) {
-          android.content.Intent probe = new android.content.Intent(android.content.Intent.ACTION_VIEW, url);
-          if (browsable) probe.addCategory(android.content.Intent.CATEGORY_BROWSABLE);
-          android.content.pm.ResolveInfo ri = new android.content.pm.ResolveInfo();
-          ri.activityInfo = ai;
-          ri.priority = 0;
-          ri.isDefault = true;
-          ri.filter = f;  // AppAuth asks for GET_RESOLVED_FILTER and skips a result without one
-          ri.match = 0x108000;
-          spm.addResolveInfoForIntentNoDefaults(probe, ri);
-        }
-      }
+      android.content.ComponentName cn = new android.content.ComponentName(BROWSER, "com.google.android.apps.chrome.Main");
+      spm.addActivityIfNotPresent(cn).exported = true;  // (an activity the package came with could take no filters)
+      spm.addIntentFilterForActivity(cn, web);
     } catch (Exception | Error e) {
       System.err.println("[apksim] stand-in browser: " + e);
     }
   }
+
+  /**
+   * Package visibility (Android 11), as SystemLink has it for another app: from target 30 an app sees a browser only when
+   * its {@code <queries>} name the package, an intent it takes (a web page's) or the Custom Tabs service Chrome has, or
+   * with QUERY_ALL_PACKAGES. Libraries that look for one bring theirs. Starting one needs none of it. Read with the
+   * app's own resources, as each launch asks.
+   */
+  private static boolean seesBrowser(Application app, android.content.IntentFilter web) throws Exception {
+    if (app.getApplicationInfo().targetSdkVersion < 30) return true;
+    android.content.res.AssetManager assets = app.getAssets();
+    int cookie = assets.findCookieForPath(app.getApplicationInfo().sourceDir);
+    if (cookie == 0) return true;  // no APK of its own to ask
+    String ns = "http://schemas.android.com/apk/res/android";
+    try (android.content.res.XmlResourceParser xml = assets.openXmlResourceParser(cookie, "AndroidManifest.xml")) {
+      boolean queries = false;
+      String action = null, scheme = null, type = null;
+      for (int event; (event = xml.next()) != org.xmlpull.v1.XmlPullParser.END_DOCUMENT; ) {
+        String tag = xml.getName();
+        if (event == org.xmlpull.v1.XmlPullParser.END_TAG && queries && tag.equals("intent")) {
+          android.net.Uri data = scheme == null ? null : android.net.Uri.parse(scheme + "://x");
+          if (web.match(action, type, scheme, data, null, "apksim") >= 0 || CUSTOM_TABS.equals(action)) return true;
+        }
+        if (event != org.xmlpull.v1.XmlPullParser.START_TAG) continue;
+        if (xml.getDepth() == 2) queries = tag.equals("queries");
+        String name = xml.getAttributeValue(ns, "name");
+        if (tag.equals("uses-permission") && "android.permission.QUERY_ALL_PACKAGES".equals(name)) return true;
+        if (!queries) continue;
+        switch (tag) {
+          case "package" -> {
+            if (BROWSER.equals(name)) return true;
+          }
+          case "intent" -> action = scheme = type = null;
+          case "action" -> action = name;
+          case "data" -> {
+            if (xml.getAttributeValue(ns, "scheme") != null) scheme = xml.getAttributeValue(ns, "scheme");
+            if (xml.getAttributeValue(ns, "mimeType") != null) type = xml.getAttributeValue(ns, "mimeType");
+          }
+          default -> { }
+        }
+      }
+    }
+    return false;
+  }
+
+  /** The action of the service a browser with Custom Tabs has. */
+  private static final String CUSTOM_TABS = "android.support.customtabs.action.CustomTabsService";
 
   /** The system's documents app: the stand-in's package, as Google's images name it. */
   private static final String DOCUMENTS = "com.google.android.documentsui";
@@ -193,7 +218,7 @@ final class InstallState {
    * panel; for a folder or a new file, a chooser over the app; `pick`).
    *
    * <p>It stands behind every other activity (priority -1), as the app's own picker or another app's is what opens for a
-   * request it has a filter for; Host asks for the apps this one cannot see first ({@link #isPicker}). On a device
+   * request it has a filter for; Host asks for the apps this one cannot see first ({@link #isStandIn}). On a device
    * the documents app comes first (priority 100) and offers those as places to pick from, which the Mac's panel cannot.
    */
   private static void standInPicker(Application app) {
@@ -262,9 +287,9 @@ final class InstallState {
     }
   }
 
-  /** Whether an activity is the stand-in documents app's: nothing that opens, only a yes to who asks. */
-  static boolean isPicker(android.content.ComponentName c) {
-    return DOCUMENTS.equals(c.getPackageName());
+  /** Whether an activity is a stand-in's (the documents app's or the browser's): nothing that opens, only a yes to who asks. */
+  static boolean isStandIn(android.content.ComponentName c) {
+    return DOCUMENTS.equals(c.getPackageName()) || BROWSER.equals(c.getPackageName());
   }
 
   /** The stand-in WebView provider's package. */

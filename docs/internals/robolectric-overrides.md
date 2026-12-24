@@ -535,7 +535,8 @@ first call on the manager then crashed. The answers below were compared with an 
 
 - `SimServices` has the binders: `LazyBinderServices.onMiss` asks it on a service's first lookup, so nothing is built at
   launch. Each extends the AIDL interface's `Default` and answers what a phone with nothing of that kind answers: game
-  (mode, configuration), domain_verification (the web links the manifest declares), midi (no devices), people (conversation
+  (mode, configuration), domain_verification (the web links the manifest declares, and what
+  `pm set-app-links` recorded for them: `AppLinks`, docs/internals/adb.md), midi (no devices), people (conversation
   statuses), lights (none), hardware_properties, security_state (patch levels, kernel), serial (no ports), blob_store,
   sdk_sandbox (no sandbox to load into: the documented load error), device_lock, pcc_sandbox, file, uri_grants,
   media_communication. `reset()` drops them between tests.

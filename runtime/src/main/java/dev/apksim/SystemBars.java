@@ -371,6 +371,22 @@ final class SystemBars {
     }
   }
 
+  /**
+   * Whether an app that draws under the navigation bar gets a scrim behind it ({@code
+   * Window.setNavigationBarContrastEnforced}, on by default): with buttons, not with gestures. SystemUI's NavigationBar
+   * says so with a flag on the bar's insets, from {@code config_navBarNeedsScrim}, which the gesture navigation overlay
+   * turns off; DecorView draws the scrim unless the flag is there. Robolectric's insets never have it.
+   */
+  static void scrim(android.view.InsetsState state) {
+    if (android.os.Build.VERSION.SDK_INT < 34) return;  // no such flag
+    // peek: also asked in a standby's warm-up, before the launch's --device is known
+    int flag = navButtons(Device.peek()) ? 0 : android.view.InsetsSource.FLAG_SUPPRESS_SCRIM;
+    for (int i = state.sourceSize() - 1; i >= 0; i--) {
+      android.view.InsetsSource source = state.sourceAt(i);
+      if (source.getType() == WindowInsets.Type.navigationBars()) source.setFlags(flag, android.view.InsetsSource.FLAG_SUPPRESS_SCRIM);
+    }
+  }
+
   // Robolectric keeps SystemUi package-private.
   private static Object systemUi() {
     return ReflectionHelpers.callStaticMethod(robolectric("SystemUi"), "systemUiForDefaultDisplay");

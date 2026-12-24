@@ -10,6 +10,9 @@
         <activity android:name=".ModernActivity" android:exported="true" />
         <activity android:name=".MeasureActivity" android:exported="true" android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
         <activity android:name=".ExerciseActivity" android:exported="true" android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+        <activity android:name=".PassiveActivity" android:exported="true" android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+        <service android:name=".PassiveService" android:exported="true"
+            android:permission="com.google.android.wearable.healthservices.permission.PASSIVE_DATA_BINDING" />
         <activity android:name=".ButtonsActivity" android:exported="true" />
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>

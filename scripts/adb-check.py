@@ -13,8 +13,8 @@ Runs against the test app (phone device): it opens the Home tab, reads it with `
 `apksim://edittext` with injected keys; then `pm list features`
 and `svc bluetooth disable|enable` on the app's apksim://bluetooth screen; then opens dialogs from `apksim://dialogs` and
 checks which windows UiAutomation, `uiautomator dump --windows` and `nodes` report; and opens its `apksim-qa://` links with
-`open`, `restart` and `am start` (deep_links). With APP_APK (the APK the instance
-runs), `adb install -g` of it grants its runtime permissions, pushed or in an install session, and a plain install does not. Exits non-zero with the reason on the
+`open`, `restart` and `am start` (deep_links); and sets and reads its App Links with `pm` (app_links). With APP_APK (the
+APK the instance runs), `adb install -g` of it grants its runtime permissions, pushed or in an install session, and a plain install does not. Exits non-zero with the reason on the
 first failure. adb comes from PATH, or $ADB.
 
 --update: `adb install -r` of another build of the running app (the same content and key, another file) puts that build in
@@ -775,6 +775,59 @@ def deep_links(serial):
         fail(f"am start -n of a class the app lacks was not refused as a device does: {out[:300]!r}")
 
 
+def app_links(serial):
+    """`pm set-app-links` and `get-app-links` (issue 1310), and their siblings, on the hosts the app's manifest declares
+    for autoVerify (.WebLinks): the states as a device prints them, its errors, and nothing left set after."""
+    def pm(command):
+        return adb(serial, "shell", "pm " + command)
+
+    def states(want, why, *options):
+        out = pm(f"get-app-links {' '.join(options)} {APP}")
+        lines = [line.strip() for line in out.splitlines()]
+        missing = [w for w in want if w not in lines]
+        if missing or not out.startswith(f"  {APP}:\n    ID: "):
+            fail(f"pm get-app-links, {why}, lacks {missing}:\n{out}")
+        return out
+
+    none = ["links.example.com: none", "*.wild.example.com: none"]
+    out = states(none + ["Domain verification state:", "Invalid autoVerify domains:", "localhost"], "at first")
+    if "unbrowsable.example.com" in out or "nodefault.example.com" in out or "Signatures: [" not in out:
+        fail(f"pm get-app-links: {out}")
+    if pm(f"set-app-links --package {APP} -- 0 all") != "":
+        fail("pm set-app-links printed something")
+    states(none, "after STATE_NO_RESPONSE")
+    pm(f"set-app-links --package {APP} 1 links.example.com other.example.com")
+    out = states(["links.example.com: verified", "*.wild.example.com: none"], "after one host is verified")
+    if "other.example.com" in out:
+        fail(f"pm set-app-links recorded a host the app does not declare: {out}")
+    pm("set-app-links --package all STATE_DENIED all")
+    states(["links.example.com: denied", "*.wild.example.com: denied"], "after STATE_DENIED for all packages")
+    pm(f"set-app-links --package {APP} 2 '*.wild.example.com'")
+    pm(f"reset-app-links {APP}")  # approved and denied stay; only verified goes
+    states(["links.example.com: denied", "*.wild.example.com: approved"], "after reset-app-links")
+    pm(f"set-app-links --package {APP} 0 all")
+    pm(f"set-app-links-user-selection --user 0 --package {APP} true links.example.com")
+    pm(f"set-app-links-allowed --user cur --package {APP} false")
+    states(["User 0:", "Verification link handling allowed: false", "Enabled:", "links.example.com", "Disabled:"],
+           "with a user's choices", "--user", "0")
+    pm(f"reset-app-links --user 0 {APP}")
+    out = states(["Verification link handling allowed: true", "Disabled:"], "after the user's choices are reset", "--user", "0")
+    if "Enabled:" in out:
+        fail(f"pm reset-app-links --user kept a selection: {out}")
+    for command, want in (
+            ("set-app-links --package no.such.app 0 all", "Package not found: no.such.app"),
+            ("get-app-links no.such.app", "Error: package no.such.app unavailable"),
+            (f"set-app-links --package {APP} 4 all", "Invalid state option: 4"),
+            (f"set-app-links --package {APP} 1", "No domains specified"),
+            ("set-app-links 1 all", "Error: no package specified"),
+            (f"set-app-links --package {APP}", f'IllegalArgumentException: Argument expected after "{APP}"')):
+        # `adb shell` passes no exit status on here, so the device's shell is asked for it.
+        out = pm(command + " || echo it failed").strip()
+        if want not in out or not out.endswith("it failed"):
+            fail(f"pm {command}: {out}")
+    print("ok   pm set-app-links, get-app-links and their siblings")
+
+
 def dumpsys(serial):
     """`dumpsys activity activities|top`, `window windows`, `package`, `alarm`, `jobscheduler` and `notification`, in the
     formats tools grep: ActivityRecord and Window lines, Package [..] with versionName, Alarm and JOB and
@@ -1497,6 +1550,7 @@ def main():
     logcat_formats(serial)
     activity_flags(serial)
     deep_links(serial)
+    app_links(serial)
 
     out = adb(serial, "install", "-t", "-g", apk)
     if "Success" not in out:

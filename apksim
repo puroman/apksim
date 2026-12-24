@@ -1629,8 +1629,8 @@ elif [[ "$AOT_ROOT" == "$ROOT" ]]; then
         -Dapksim.prepare=true) FILL=1 ;;
         -Dapksim.testWorker=true) WORKER=1 ;;
         -Dapksim.instrument.log=true) LISTING=1 ;;
-        # Three states: without the option native code's own EGL has a GLES library and Java's a stand-in, `off` leaves
-        # neither one. In a test run it is on without the option (Gl.load).
+        # Without the option Java chooses real EGL in a test or after a native GL import (Gl.load).
+        # Explicit on also covers Java-first apps. Explicit off disables both paths.
         -Dapksim.gles=*) CDS_GLES="${e#*=}"; [[ -z "${TEST_RUN:-}" || "$CDS_GLES" != true ]] || CDS_GLES="" ;;
         -Dapksim.moveSharedData=true) CDS_MOVE=1 ;;
       esac

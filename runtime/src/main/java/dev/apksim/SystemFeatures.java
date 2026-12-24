@@ -76,6 +76,11 @@ final class SystemFeatures {
     dev.apksim.wear.HealthServices.install(d.watch());
   }
 
+  /** The app lost a permission: Health Services on a watch ends what needed it. */
+  static void permissionLost() {
+    if (Device.current().watch()) dev.apksim.wear.HealthServices.permissionLost();
+  }
+
   /** The `device` command switched to another kind of device (a TV and back). */
   static void deviceChanged(Application app, Device d) {
     Map<String, Boolean> list = list();

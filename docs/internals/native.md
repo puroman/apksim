@@ -202,7 +202,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 - `simwindow.m`: Cocoa window and IOSurface present, input queue, Cmd+V paste, `wshot` self-capture.
 - `threadqos.c`: the main, drawing and VM threads' priority, with a window or headless (`ThreadQos`, launch.md
   "Launches on a busy machine").
-- `hwuipatch.c`: two methods of the HWUI that Robolectric ships, replaced in their vtables (`HwuiPatch`, rendering.md
+- `hwuipatch.c`: methods of the HWUI that Robolectric ships, replaced in their vtables (`HwuiPatch`, rendering.md
   "What HWUI's CPU pipeline drew again").
 - `elfloader.c`, `bionic*.c`, `jnibridge.c`: the Android ELF loader, bionic→libSystem shim, and a JNI table wrapper
   for the AAPCS-vs-Apple varargs difference (chosen by caller address).

@@ -91,8 +91,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 ## What HWUI's CPU pipeline drew again
 
 Robolectric's HWUI redraws the whole screen for every frame (open-work.md "Partial (damage-rect) redraw"), so what a still
-part of the screen costs is paid as long as anything on it moves. Two costs were an earlier frame's work done again.
-`HwuiPatch` (`native/hwuipatch.c`, `libhwuipatch`, macOS) takes both away by replacing two entries of the library's C++
+part of the screen costs is paid as long as anything on it moves. Three costs were an earlier frame's work done again.
+`HwuiPatch` (`native/hwuipatch.c`, `libhwuipatch`, macOS) takes them away by replacing entries of the library's C++
 vtables, each found by the function it points to. `-Dapksim.hwui=stock` leaves the library as it is.
 
 - **The layer queue.** `CanvasContext` queues each hardware layer whose content changed, and the pipeline draws the queued
@@ -108,9 +108,25 @@ vtables, each found by the function it points to. `-Dapksim.hwui=stock` leaves t
   hash for the coverage) and answers with a copy. A mask is stored the second time it is seen, so a shadow that changes in
   each frame costs no memory; at most 16 MB and 128 masks are kept, and one that no frame asked for in 2 s goes when another
   is stored. `shaders` ends with the counts (`blurred masks: 2258 kept, 0 computed, 1034 KB`).
+- **All but a TextureView's new picture** (an animation in OpenGL, a small video). The view records a bitmap of its own
+  (`PictureFrames`), and the next picture is copied into it between two frames, so HWUI sees no change and the frame
+  repaints only where the last whole frame showed the bitmap. `HwRenderer` marks such a frame by recording a node of one
+  pixel; if HWUI's damage is more than that pixel, something else changed too and the whole screen is drawn as always.
+  A view that blurs what is behind it has the whole page in a layer, and so the picture. That layer is left with the old
+  picture while nothing the screen shows of it depends on the picture (the filter's own bounds say how far it reaches), and
+  is drawn again before the next whole frame. When it does show it, or the picture went through an effect, a group's alpha
+  or any other surface, the view is drawn as before for 30 pictures, then this is tried again. So is one that is scaled or
+  has a transform, always: the GPU may scale it, into a copy (GpuBitmaps). `shaders` ends with
+  `frames of a picture alone: N`. An antialiased edge of something over the picture that crosses its border can differ from
+  a whole redraw by rounding (up to 10 of 255 in about 70 pixels, seen on one screen), as Skia cuts the shape at the clip.
+
+The root of a window is recorded again only when it was invalidated (`HwRenderer.displayList`), as `ThreadedRenderer` does;
+it was in every frame, which damaged the whole window.
 
 `scripts/shadow-check.py` (testapks/shadow-fixture) compares both with stock HWUI: the same pixels, no blur computed on a
-still screen, no layer drawn again. The fields the blur reads (the filter's sigma, style and matrix flag at 12, 16 and 20,
+still screen, no layer drawn again. `scripts/picture-check.py` (testapks/picture-fixture) takes 110 steps with stock HWUI
+and without (scrolling, blurs, layers, effects, windows, the keyboard, dark mode, rotation): the same pixels after each, and
+the picture repainted alone where it may be. The fields the blur reads (the filter's sigma, style and matrix flag at 12, 16 and 20,
 `SkMask`'s) were read in the shipped library's `filterMask`, so only that build is patched, known by its `LC_UUID`. With
 another, HWUI stays as shipped and a line says `HWUI is not patched as expected`; `scripts/hwui-patch-check.py` (a quick
 check) fails when Robolectric brings one. More than 128 different path shadows on one screen push each other out, and

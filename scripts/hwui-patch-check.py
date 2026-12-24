@@ -36,6 +36,6 @@ else:
 line = re.search(r"LIBRARY\[16\] = \{([^}]*)\}", (ROOT / "native/hwuipatch.c").read_text())[1]
 known = "".join(re.findall(r"0x(\w\w)", line)).upper()
 if found != known:
-    sys.exit(f"hwui-patch-check: the library's UUID is {found}, native/hwuipatch.c knows {known}: read its filterMask and "
-             "vtables again, run scripts/shadow-check.py, then change LIBRARY")
+    sys.exit(f"hwui-patch-check: the library's UUID is {found}, native/hwuipatch.c knows {known}: read its filterMask, "
+             "layouts and vtables again, run scripts/shadow-check.py and scripts/picture-check.py, then change LIBRARY")
 print(f"hwui-patch-check: ok ({known})")

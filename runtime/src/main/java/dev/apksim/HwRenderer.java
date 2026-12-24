@@ -12,12 +12,14 @@ import android.view.View;
 import android.view.ViewTreeObserver;
 import android.view.WindowManager;
 import com.android.internal.R;
+import dev.apksim.video.PictureFrames;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.robolectric.util.ReflectionHelpers;
 
 /**
  * Draws through Android's real render pipeline (HWUI display lists on its render thread), which is what
@@ -59,6 +61,15 @@ final class HwRenderer {
   private volatile ArrayList<Runnable> inFlightCommits;
   private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
 
+  private static final int PFLAG_DRAWN = 0x20;
+  private static final int PFLAG_INVALIDATED = 0x80000000;
+
+  /** What {@link #rootNode} shows: whether windows cover it, then each window's display list, place and dim. */
+  private ArrayList<Object> rootShows;
+  /** One pixel that shows nothing, recorded anew to have HWUI draw a frame in which only pictures changed. */
+  private final RenderNode mark = RenderNode.create("apksim-mark", null);
+  private ImageReader screenOf;
+
   private boolean renderThreadBoosted;
   private volatile boolean closed;
   private volatile boolean surfaceTrimmed;
@@ -76,6 +87,7 @@ final class HwRenderer {
     renderer.setSurface(surface);
     rootNode.setPosition(0, 0, w, h);
     renderer.setContentRoot(rootNode);
+    mark.setPosition(0, 0, 1, 1);
     this.context = context;
     setLight();
     worker = new Thread(this::rasterLoop, "apksim-raster");
@@ -104,6 +116,11 @@ final class HwRenderer {
         main.postAtFrontOfQueue(() -> commits.forEach(Runnable::run));
       }
       if (next != null) {
+        if (screenOf != reader) {
+          screenOf = reader;
+          HwuiPatch.screen(next.getPlanes()[0].getBuffer());
+          main.post(PictureFrames::newScreen);
+        }
         SimWindow.present(next.getPlanes()[0].getBuffer());
         if (FrameStream.active()) FrameStream.frame(next.getPlanes()[0].getBuffer(), next.getWidth(), next.getHeight());
         if (SharedSurface.active()) SharedSurface.frame(next.getPlanes()[0].getBuffer(), next.getWidth(), next.getHeight());
@@ -228,7 +245,16 @@ final class HwRenderer {
 
   /** The window's display list: its own (hardware accelerated), or recorded here from View.draw (software). */
   RenderNode displayList(View root) {
-    if (root.isHardwareAccelerated()) return root.updateDisplayListIfDirty();
+    if (root.isHardwareAccelerated()) {
+      // As ThreadedRenderer.updateViewTreeDisplayList: the root itself is drawn again only when it was invalidated. No
+      // parent answers that for it, and with the flag left on, HWUI took the whole window for damaged in every frame.
+      int flags = ReflectionHelpers.getField(root, "mPrivateFlags");
+      ReflectionHelpers.setField(root, "mRecreateDisplayList", (flags & PFLAG_INVALIDATED) != 0);
+      ReflectionHelpers.setField(root, "mPrivateFlags", (flags | PFLAG_DRAWN) & ~PFLAG_INVALIDATED);
+      RenderNode node = root.updateDisplayListIfDirty();
+      ReflectionHelpers.setField(root, "mRecreateDisplayList", false);
+      return node;
+    }
     RenderNode node = softwareNodes.get(root);
     if (node == null) {
       node = RenderNode.create("apksim-software-window", null);
@@ -303,12 +329,16 @@ final class HwRenderer {
     if (tracing) dev.apksim.trace.PerfettoTracer.beginSection("gfx", "HwRenderer.draw");
     try {
     long t0 = System.nanoTime();
-    RecordingCanvas c = rootNode.beginRecording(width, height);
+    boolean pictures = PictureFrames.waiting();
+    if (pictures) {
+      finish();
+      PictureFrames.settle();
+      pictures = PictureFrames.waiting();
+    }
     // An opaque first window covers everything, so clearing first would only waste a full-screen fill. The first one
     // drawn: hidden and unsized windows below it (an app's empty overlay, a stopped activity's) draw nothing.
     View first = roots.stream().filter(HwRenderer::drawn).findFirst().orElse(null);
     boolean covered = first != null && first.isOpaque() && first.getWidth() >= width && first.getHeight() >= height;
-    if (!covered) c.drawColor(0xff000000);
     // One dim layer, as the window manager's Dimmer keeps: beneath the top-most drawn window with FLAG_DIM_BEHIND, at
     // its dimAmount. Dims of lower windows do not stack on it (issue 507).
     View dimmer = null;
@@ -316,18 +346,21 @@ final class HwRenderer {
       if (drawn(root) && root.getLayoutParams() instanceof WindowManager.LayoutParams lp
           && (lp.flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0) dimmer = root;
     }
+    ArrayList<Object> shows = new ArrayList<>();
+    shows.add(covered);
     for (View root : roots) {
       if (!drawn(root)) continue;
-      int save = c.save();
-      if (root == dimmer) {
-        c.drawColor((int) (((WindowManager.LayoutParams) root.getLayoutParams()).dimAmount * 255) << 24);
-      }
       int[] at = placer.position(root);
-      c.translate(at[0], at[1]);
-      c.drawRenderNode(recording(root));
-      c.restoreToCount(save);
+      java.util.Collections.addAll(shows, recording(root), at[0], at[1],
+          root == dimmer ? ((WindowManager.LayoutParams) root.getLayoutParams()).dimAmount : -1f);
     }
-    rootNode.endRecording();
+    // With new pictures and the windows as they were, the root is left as it is: HWUI then says whether anything else changed.
+    boolean onlyPictures = pictures && shows.equals(rootShows);
+    if (!onlyPictures) recordRoot(shows);
+    rootShows = shows;
+    RecordingCanvas m = mark.beginRecording(1, 1);
+    m.drawColor(0);
+    mark.endRecording();
     recorded.clear();
     // Layers with a runtime-shader RenderEffect over their content: rasterize that content and run the shader
     // on Metal now, so HWUI only draws the result (see GpuRenderNode).
@@ -337,6 +370,8 @@ final class HwRenderer {
     // Recording may overlap the previous frame's raster, but HWUI takes one frame at a time.
     idle.acquireUninterruptibly();
     inFlightCommits = commits;
+    android.graphics.Rect repaint = pictures ? PictureFrames.show() : null;
+    HwuiPatch.repaint(onlyPictures ? repaint : null);
     if (reader == null) {
       reader = dev.apksim.camera.ShadowSimImageReader.raster(width, height, 2);
       surface = reader.getSurface();
@@ -365,6 +400,21 @@ final class HwRenderer {
     } finally {
       if (tracing) dev.apksim.trace.PerfettoTracer.endSection("gfx");
     }
+  }
+
+  private void recordRoot(ArrayList<Object> shows) {
+    RecordingCanvas c = rootNode.beginRecording(width, height);
+    if (!(Boolean) shows.get(0)) c.drawColor(0xff000000);
+    for (int i = 1; i < shows.size(); i += 4) {
+      int save = c.save();
+      float dim = (Float) shows.get(i + 3);
+      if (dim >= 0) c.drawColor((int) (dim * 255) << 24);
+      c.translate((Integer) shows.get(i + 1), (Integer) shows.get(i + 2));
+      c.drawRenderNode((RenderNode) shows.get(i));
+      c.restoreToCount(save);
+    }
+    c.drawRenderNode(mark);
+    rootNode.endRecording();
   }
 
   /** Percentiles of the time between frames reaching the window since the last call. */

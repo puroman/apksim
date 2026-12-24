@@ -55,7 +55,8 @@ public final class PictureFrames {
       k.wait--;
       return picture;
     }
-    if (!plain(picture)) return picture;
+    // Scaled ones may go to the GPU instead (GpuBitmaps), as a copy that no later picture would reach.
+    if (!plain(picture) || !view.getTransform(null).isIdentity() || picture.getWidth() != view.getWidth() || picture.getHeight() != view.getHeight()) return picture;
     Bitmap b = Bitmap.createBitmap(picture.getWidth(), picture.getHeight(), Bitmap.Config.ARGB_8888);
     b.setHasAlpha(picture.hasAlpha());
     if (!HwuiPatch.copy(b, picture) || !HwuiPatch.watch(b)) return picture;
@@ -77,7 +78,7 @@ public final class PictureFrames {
     Kept k = KEPT.get(view);
     Bitmap b = k == null ? null : k.bitmap;
     if (b == null || picture == null || !plain(picture) || picture.hasAlpha() != b.hasAlpha()
-        || picture.getWidth() != b.getWidth() || picture.getHeight() != b.getHeight()) {
+        || !view.getTransform(null).isIdentity() || picture.getWidth() != b.getWidth() || picture.getHeight() != b.getHeight()) {
       view.invalidate();
       return;
     }
@@ -116,8 +117,12 @@ public final class PictureFrames {
     Rect all = new Rect();
     for (TextureView view : changed) {
       Bitmap b = KEPT.get(view).bitmap;
-      VideoSurfaces.withPicture(view.getSurfaceTexture(), null, picture -> HwuiPatch.copy(b, picture));
-      all.union(HwuiPatch.alone(b));
+      boolean[] copied = {false};
+      VideoSurfaces.withPicture(view.getSurfaceTexture(), null, p -> copied[0] = plain(p) && HwuiPatch.copy(b, p));
+      Rect at = HwuiPatch.alone(b);
+      // Another kind of picture since it arrived, or a GPU effect drew this one after settle: the next frame draws the view.
+      if (!copied[0] || at == null) view.invalidate();
+      if (at != null) all.union(at);
     }
     changed.clear();
     if (all.isEmpty()) all.set(0, 0, 1, 1);  // scrolled away or covered: nothing to repaint, and any part will do

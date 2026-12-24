@@ -25,6 +25,8 @@ STEPS = [
     ("scroll&n=40", None), ("tick&n=2", None), ("top", None), ("tick", True),  # out of sight and back
     # The blur view's own place changes after pictures its layer misses, and over the picture, and beside it.
     ("header-over", None), ("tick&n=2", False), ("header-back", None), (f"tick&n={AGAIN}", None), ("tick&n=2", True),
+    ("tick-label", False), ("header-over", None), ("header-back", None), (f"tick&n={AGAIN}", None), ("tick&n=2", True),
+    ("tick-over", False), ("header-back", None), (f"tick&n={AGAIN}", None), ("tick&n=2", True),
     ("tick-move", None), ("tick", True), ("header-near", None), ("tick&n=2", False), ("header-back", None),
     (f"tick&n={AGAIN}", None), ("tick&n=2", True),
     # Groups drawn into something else first.
@@ -34,6 +36,8 @@ STEPS = [
     # Its place, size and shape.
     ("turn", None), ("tick&n=2", True), ("tilt", None), ("tick&n=2", False), ("straight", None), (f"tick&n={AGAIN}", None),
     ("tick&n=2", True), ("grow", None), ("tick&n=3", None), ("tick&n=2", True),
+    ("transform", None), ("tick&n=3", False), ("tick", False), ("no-transform", None), ("tick&n=3", None), ("tick", True),
+    ("small", None), ("tick&n=3", None), ("tick&n=2", False), ("not-small", None), ("tick&n=3", None), ("tick", True),
     ("bitmap", None), ("tick", True), ("no-bitmap", None),
     # Two of them, one gone, one back.
     ("second", None), ("ticks&n=3", None), ("ticks&n=2", True), ("tick", True), ("scroll", None), ("ticks", True),
@@ -85,10 +89,9 @@ class Instance:
             self.wait(lambda text: text.count(": shown ") > before, 30)
         if "keyboard" in step:
             time.sleep(0.7)
-        alone = self.alone() - alone
         shot = self.shots / f"{number:02}-{re.sub('[^a-z0-9]+', '-', step)}.png"
-        self.ask("shot", str(shot))
-        return alone, pixels(shot)
+        self.ask("shot", str(shot))  # waits for the frame, so the count has it
+        return self.alone() - alone, pixels(shot)
 
     def alone(self):
         got = re.search(r"frames of a picture alone: (\d+)", self.ask("shaders"))

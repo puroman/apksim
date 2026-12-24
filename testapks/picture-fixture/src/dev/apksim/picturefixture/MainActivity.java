@@ -134,6 +134,19 @@ public class MainActivity extends Activity {
         picture.next();
         header.setTranslationY(header.getTranslationY() + 10 * dp);
       }
+      case "tick-over" -> {
+        picture.next();
+        header.setTranslationX(100 * dp);
+        header.setTranslationY(200 * dp);
+      }
+      case "transform" -> {  // shown from the next picture on
+        android.graphics.Matrix m = new android.graphics.Matrix();
+        m.setScale(0.5f, 0.7f, 40, 40);
+        picture.setTransform(m);
+      }
+      case "no-transform" -> picture.setTransform(null);
+      case "small" -> picture.getSurfaceTexture().setDefaultBufferSize(100, 90);
+      case "not-small" -> picture.getSurfaceTexture().setDefaultBufferSize(picture.getWidth(), picture.getHeight());
       case "scroll" -> scroll.scrollBy(0, (int) (13 * dp));
       case "top" -> scroll.scrollTo(0, 0);
       case "header-over" -> {  // the blur view itself is not drawn again: its layer is what it was

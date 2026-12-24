@@ -115,7 +115,8 @@ vtables, each found by the function it points to. `-Dapksim.hwui=stock` leaves t
   A view that blurs what is behind it has the whole page in a layer, and so the picture. That layer is left with the old
   picture while nothing the screen shows of it depends on the picture (the filter's own bounds say how far it reaches), and
   is drawn again before the next whole frame. When it does show it, or the picture went through an effect, a group's alpha
-  or any other surface, the view is drawn as before for 30 pictures, then this is tried again. `shaders` ends with
+  or any other surface, the view is drawn as before for 30 pictures, then this is tried again. So is one that is scaled or
+  has a transform, always: the GPU may scale it, into a copy (GpuBitmaps). `shaders` ends with
   `frames of a picture alone: N`. An antialiased edge of something over the picture that crosses its border can differ from
   a whole redraw by rounding (up to 10 of 255 in about 70 pixels, seen on one screen), as Skia cuts the shape at the clip.
 

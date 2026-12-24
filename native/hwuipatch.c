@@ -32,7 +32,6 @@ static const char *const NAMES[] = {
     "__ZN13SkMaskBuilder10AllocImageEmNS_9AllocTypeE",
     "__Z" PIPELINE "8getFrameEv",
     "__ZN7android10uirenderer12skiapipeline15SkiaCpuPipeline4drawERKNS0_12renderthread5FrameERK6SkRectS9_RKNS0_13LightGeometryEPNS0_16LayerUpdateQueueERKNS0_4RectEbRKNS0_9LightInfoERKNSt3__16vectorINS_2spINS0_10RenderNodeEEENSL_9allocatorISP_EEEEPNS0_19FrameInfoVisualizerERKNS3_26HardwareBufferRenderParamsERNSL_5mutexE",
-    "__Z" PIPELINE "11swapBuffersERKNS0_12renderthread5FrameERNS3_15IRenderPipeline10DrawResultERK6SkRectPNS0_9FrameInfoEPb",
     "__ZTV14SkBitmapDevice",
     "__ZN14SkBitmapDevice13drawImageRectEPK7SkImagePK6SkRectRS4_RK17SkSamplingOptionsRK7SkPaintN8SkCanvas17SrcRectConstraintE",
     "__ZTV16SkSurface_Raster",
@@ -45,7 +44,7 @@ static const char *const NAMES[] = {
 // Its LC_UUID, which the linker makes from the contents.
 static const uint8_t LIBRARY[16] = {0x4C, 0x4C, 0x44, 0xAA, 0x55, 0x55, 0x31, 0x44, 0xA1, 0x43, 0x5C, 0x91, 0xFE, 0xA9, 0x0A, 0x43};
 enum {
-  PIPELINE_VTABLE, RENDER_LAYERS, CLEAR_QUEUE, BLUR_VTABLE, FILTER_MASK, ALLOC_IMAGE, GET_FRAME, DRAW, SWAP_BUFFERS,
+  PIPELINE_VTABLE, RENDER_LAYERS, CLEAR_QUEUE, BLUR_VTABLE, FILTER_MASK, ALLOC_IMAGE, GET_FRAME, DRAW,
   DEVICE_VTABLE, DRAW_IMAGE, SURFACE_VTABLE, SNAPSHOT, ENQUEUE_LAYER, FILTER_BOUNDS, CLIP_BOUNDS, BITMAP_VTABLE, COUNT
 };
 
@@ -57,11 +56,11 @@ enum {
 static void (*render_layers)(void *pipeline, void *queue, bool opaque);
 static void (*clear_queue)(void *queue);
 
-static void render_kept_layers(void *pipeline, bool opaque);
+static void render_kept_layers(void *pipeline, const void *queue, bool opaque);
 static _Atomic(const void *) rendering;  // the queue being drawn
 
 static void render_then_clear(void *pipeline, void *queue, bool opaque) {
-  render_kept_layers(pipeline, opaque);
+  render_kept_layers(pipeline, queue, opaque);
   rendering = queue;
   render_layers(pipeline, queue, opaque);
   rendering = NULL;
@@ -290,7 +289,6 @@ static Frame (*get_frame)(void *pipeline);
 static DrawResult (*draw)(void *pipeline, const Frame *frame, const FloatRect *clip, const FloatRect *dirty, const void *light,
                           void *layers, const void *content, bool opaque, const void *shadow, const void *nodes, void *profiler,
                           const void *params, void *mutex);
-static bool (*swap_buffers)(void *pipeline, const Frame *frame, const bool *drew, const FloatRect *dirty, void *info, bool *swapped);
 static void (*draw_image)(void *device, const void *image, const FloatRect *src, const FloatRect *dst, const void *sampling,
                           const void *paint, int constraint);
 static Snapshot (*snapshot)(void *surface, const int32_t *part);
@@ -305,8 +303,9 @@ static _Atomic bool picture_frame;  // the frame to come only has new pictures
 static FloatRect repaint;
 static _Atomic bool backdrop;  // the last whole frame blurred what is behind a view, from the screen's own pixels
 static _Atomic uint64_t picture_frames;
-static Queue kept;  // layers with a watched bitmap in them, and where; the queue holds a reference to each
+static Queue kept, spare;  // layers with a watched bitmap in them, and where; the queue holds a reference to each
 static bool kept_old;  // they miss a picture
+static _Atomic bool copied;  // a picture was changed in place since the last frame
 static bool forget_kept;  // no bitmap is watched now
 static _Atomic bool kept_seen;  // the last whole frame shows a watched bitmap by one of them
 static _Atomic(pthread_t) frame_thread;  // while it draws a whole frame of the screen
@@ -334,23 +333,17 @@ static Frame get_frame_kept(void *pipeline) {
   return frame;
 }
 
-// The original reports no swap, so HWUI takes the surface for a new one in each frame, and all of it for damaged.
-static bool swap_kept(void *pipeline, const Frame *frame, const bool *drew, const FloatRect *dirty, void *info, bool *swapped) {
-  bool result = swap_buffers(pipeline, frame, drew, dirty, info, swapped);
-  if (!is_screen(pipeline)) return result;
-  *swapped = *drew;
-  return *drew;
-}
-
 static DrawResult draw_changed(void *pipeline, const Frame *frame, const FloatRect *clip, const FloatRect *dirty, const void *light,
                                void *layers, const void *content, bool opaque, const void *shadow, const void *nodes, void *profiler,
                                const void *params, void *mutex) {
   FloatRect all = {0, 0, frame->width, frame->height};
-  if (is_screen(pipeline)) {
+  bool on_screen = is_screen(pipeline);
+  if (on_screen) {
+    if (copied) kept_old = true;
+    copied = false;
     if (picture_frame && !memcmp(clip, &MARK, sizeof MARK)) {
       clip = dirty = &repaint;
       picture_frames++;
-      kept_old = true;
     } else {
       clip = dirty = &all;
       backdrop = kept_seen = false;
@@ -367,10 +360,20 @@ static DrawResult draw_changed(void *pipeline, const Frame *frame, const FloatRe
   }
   DrawResult result = draw(pipeline, frame, clip, dirty, light, layers, content, opaque, shadow, nodes, profiler, params, mutex);
   frame_thread = NULL;
+  // The original reports no swap, so CanvasContext takes the surface for a new one, and all of it for damaged, in each frame.
+  // Its flag for that (0x25d) is taken back here; reporting a swap would also have it skip frames that come close together.
+  if (on_screen) ((char *)light)[0x25d - 0x24c] = false;
   return result;
 }
 
-static void render_kept_layers(void *pipeline, bool opaque) {
+// A RenderNode's image filter is at 0x120, its stretch at 0x138 and 0x13c, its display list at 0x3f0, with the matrix it
+// was last drawn with at 0x160, and its layer's surface behind 0x4c0.
+static const void *layer_pixels(const char *node) {
+  const void *const *layer = *(const void *const *const *)(node + 0x4c0);
+  return layer && *layer ? pixels_at(*layer, 0x48) : NULL;
+}
+
+static void render_kept_layers(void *pipeline, const void *queue, bool opaque) {
   if (!frame_thread) return;
   if (kept_old) {
     rendering = &kept;
@@ -378,7 +381,21 @@ static void render_kept_layers(void *pipeline, bool opaque) {
     rendering = NULL;
     kept_old = false;
   }
-  if (forget_kept) clear_queue(&kept);
+  // Where a layer is about to be drawn anew, the picture is noted again if it is still there.
+  for (const Entry *q = ((const Queue *)queue)->begin; q != ((const Queue *)queue)->end; q++) {
+    for (Entry *e = kept.begin; e != kept.end; e++) {
+      if (e->node == q->node && q->damage.left <= e->damage.left && q->damage.top <= e->damage.top
+          && q->damage.right >= e->damage.right && q->damage.bottom >= e->damage.bottom) e->damage = (FloatRect){0};
+    }
+  }
+  // Only those stay that still have a layer with the picture in it.
+  for (const Entry *e = kept.begin; e != kept.end && !forget_kept; e++) {
+    if (!is_empty(&e->damage) && layer_pixels(e->node)) enqueue_layer(&spare, e->node, e->damage);
+  }
+  clear_queue(&kept);
+  Queue empty = kept;
+  kept = spare;
+  spare = empty;
   forget_kept = false;
 }
 
@@ -404,13 +421,6 @@ static bool meet(FloatRect *a, float left, float top, float right, float bottom)
   return !is_empty(a);
 }
 
-// A RenderNode's image filter is at 0x120, its stretch at 0x138 and 0x13c, its display list at 0x3f0, with the matrix it
-// was last drawn with at 0x160, and its layer's surface behind 0x4c0.
-static const void *layer_pixels(const char *node) {
-  const void *const *layer = *(const void *const *const *)(node + 0x4c0);
-  return layer && *layer ? pixels_at(*layer, 0x48) : NULL;
-}
-
 // Whether [image] drawn on [device] with [m] at [dst] may be a kept layer, and what it shows depends on the picture in it.
 // A layer's node is drawn right after it noted its matrix, so another matrix is another image; so is an app's Bitmap.
 static bool shows_kept_layer(const char *image, const char *device, const float *m, const FloatRect *dst) {
@@ -419,7 +429,7 @@ static bool shows_kept_layer(const char *image, const char *device, const float 
   const float *global = (const float *)(device + 0x78);  // the device's place in its canvas, by columns
   for (const Entry *e = kept.begin; e != kept.end; e++) {
     const char *list = *(const char *const *)(e->node + 0x3f0);
-    if (!list || !layer_pixels(e->node)) continue;
+    if (is_empty(&e->damage) || !list || !layer_pixels(e->node)) continue;
     const float *at = (const float *)(list + 0x160);
     if (at[0] != m[0] || at[1] != m[1] || at[3] != m[3] || at[4] != m[4] || at[2] != m[2] + global[12] || at[5] != m[5] + global[13]) continue;
     if (pixels_at(device, 0x138) != screen || m[6] != 0 || m[7] != 0 || m[8] != 1) {
@@ -552,7 +562,6 @@ static jint install(void) {
   if (alloc_image && replace(found[BLUR_VTABLE], found[FILTER_MASK], filter_mask_once)) done |= 2;
   *(uintptr_t *)&get_frame = found[GET_FRAME];
   *(uintptr_t *)&draw = found[DRAW];
-  *(uintptr_t *)&swap_buffers = found[SWAP_BUFFERS];
   *(uintptr_t *)&draw_image = found[DRAW_IMAGE];
   *(uintptr_t *)&snapshot = found[SNAPSHOT];
   *(uintptr_t *)&enqueue_layer = found[ENQUEUE_LAYER];
@@ -562,7 +571,6 @@ static jint install(void) {
   // In this order: with only some of them in place nothing is repainted in part, as no bitmap is watched then.
   if (enqueue_layer && filter_bounds && clip_bounds && (done & 1) && replace(found[SURFACE_VTABLE], found[SNAPSHOT], snapshot_seen)
       && replace(found[DEVICE_VTABLE], found[DRAW_IMAGE], draw_image_seen) && replace(found[PIPELINE_VTABLE], found[DRAW], draw_changed)
-      && replace(found[PIPELINE_VTABLE], found[SWAP_BUFFERS], swap_kept)
       && replace(found[PIPELINE_VTABLE], found[GET_FRAME], get_frame_kept)) done |= 4;
   return done;
 }
@@ -626,6 +634,7 @@ JNIEXPORT jboolean JNICALL Java_dev_apksim_HwuiPatch_nativeCopy(JNIEnv *env, jcl
   const PixelRef *a = pixel_ref(to), *b = pixel_ref(from);
   if (!a || !b || !a->pixels || !b->pixels || a->width != b->width || a->height != b->height) return false;
   for (int32_t y = 0; y < a->height; y++) memcpy(a->pixels + y * a->row_bytes, b->pixels + y * b->row_bytes, (size_t)a->width * 4);
+  copied = true;
   return true;
 }
 

@@ -89,8 +89,36 @@ public final class PictureFrames {
       return;
     }
     changed.add(view);
-    // As for a property of the view (its translation): the window's frame, listeners included, and no new display list.
-    ReflectionHelpers.callInstanceMethod(View.class, view, "damageInParent");
+    damage(view);
+  }
+
+  /**
+   * [view] has a new picture that nobody has read ({@link VideoSurfaces#unread}): its window draws a frame all the same.
+   * What kind of picture it is, {@link #arrived} hears when it is read, before a frame that something shows.
+   */
+  static void unread(TextureView view) {
+    Kept k = KEPT.get(view);
+    if (k == null || k.bitmap == null) {
+      view.invalidate();
+      return;
+    }
+    changed.add(view);
+    damage(view);
+  }
+
+  private static java.lang.reflect.Method damageInParent;
+
+  /** As for a property of the view (its translation): the window's frame, listeners included, and no new display list. */
+  private static void damage(View view) {
+    try {
+      if (damageInParent == null) {
+        damageInParent = View.class.getDeclaredMethod("damageInParent");
+        damageInParent.setAccessible(true);
+      }
+      damageInParent.invoke(view);
+    } catch (ReflectiveOperationException e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   /** The view left its window. */

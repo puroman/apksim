@@ -433,7 +433,11 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `shadow-check.py` (on a Mac only, by hand, starts its own two instances: a blurred path shadow and a hardware layer that did not
   change are not drawn again, and look as stock HWUI draws them, on `testapks/shadow-fixture`; rendering.md "What HWUI's CPU pipeline drew again"),
   `picture-check.py` (the same way: after each step on `testapks/picture-fixture` the screen is what stock HWUI draws, and a
-  TextureView's new picture was repainted alone where nothing else shows it),
+  TextureView's new picture was repainted alone where nothing else shows it), `kept-frame-check.py` (the same way, one instance of `testapks/glframe-fixture`, a TextureView
+  drawn with EGL: headless with `-Dapksim.lazyRaster=true` its frames are kept and not read, and `shot`, `adb screencap`, a frame stream, `record` and
+  `adb screenrecord` each get the current frame and leave the screen undrawn again; after a resize, a rotation, from the
+  background, with `EGL_BUFFER_PRESERVED`, after the surface or the context was destroyed, and with OpenGL ES 1, which
+  reads each frame),
   `hwui-patch-check.py` (CI quick check: the HWUI in `work/lib` is the build `native/hwuipatch.c` was checked against),
   `make-media.sh` (test clips), `make-signing-fixtures.sh` (the signed APKs of `VerifiedSigningInfoTest`, by apksigner; it prints the certificate digests the test needs), `docker-build.sh` and `ci-smoke.sh` (Linux image, CI; the image's build stage itself checks `libvtdecoder.so` on a clip per codec, media.md, and `libh264enc.so` with `native/linux/h264enc_bench.c --selftest`: keyframes only when asked, every frame decoding at once, the PSNR floor, the conversion against its reference, opening at 20000 and 100000 kbps, only JNI exports and no OpenH264 or FFmpeg linked; serve-and-beam.md "Linux encoder";
   `libvp9enc.so` with `vp9enc_check.c`; `libaudioenc.so` with `native/linux/opusenc_check.c`: a tone per channel decoded

@@ -3228,7 +3228,12 @@ public class Host {
     long start = System.nanoTime();
     h.hw.captureCommits(root);
     root.getViewTreeObserver().dispatchOnDraw();
-    h.hw.record(root);
+    dev.apksim.video.VideoSurfaces.unseenFrame = h.deferRaster();
+    try {
+      h.hw.record(root);
+    } finally {
+      dev.apksim.video.VideoSurfaces.unseenFrame = false;
+    }
     h.hw.recordNanos += System.nanoTime() - start;
   }
 
@@ -3363,10 +3368,22 @@ public class Host {
     return capAllowsFrame(lastRenderMs);
   }
 
+  /**
+   * -Dapksim.lazyRaster=true, and nothing shows the screen now: no window, stream, recording (`record`, a flight
+   * recording's screen) or shared surface, which are all that take the frames HwRenderer presents. Frames are then
+   * recorded and not drawn; what asks for pixels (`shot`, a screenshot, a new stream) draws the last one then
+   * ({@link #flushRaster}).
+   */
   private boolean deferRaster() {
     return !firstFrame && Boolean.getBoolean("apksim.lazyRaster")
-        && !SimWindow.displayAvailable() && !FrameStream.active() && !FlightRecorder.screen
+        && !SimWindow.displayAvailable() && !FrameStream.active() && !FlightRecorder.screen && !MjpegRecorder.recording()
         && !SharedSurface.active();
+  }
+
+  /** The same for a producer of pictures on its own thread (EglWindow), which then need not read each one. False without a Host (a test run). */
+  public static boolean unseen() {
+    Host h = current;
+    return h != null && h.deferRaster();
   }
 
   /** The screen as Host shows it (every window, dim and hidden windows as drawn), or null before a frame exists. Main thread. */
@@ -4141,9 +4158,10 @@ public class Host {
         long ahead = SystemClock.uptimeMillis() - clockBaseMs - (System.nanoTime() - clockBaseNanos) / 1_000_000L;
         // footprintMb: the process as the system counts it (Footprint), which Java's heap figure is a fraction of.
         long fp = Footprint.bytes();
-        return String.format("frames=%d heapUsedMb=%d footprintMb=%d cpuMs=%d pid=%d data=%s clockAheadMs=%d lastDown=%s inputMerged=%d gpuFallbacks=%d", frames,
+        return String.format("frames=%d heapUsedMb=%d footprintMb=%d cpuMs=%d pid=%d data=%s clockAheadMs=%d lastDown=%s inputMerged=%d gpuFallbacks=%d drawn=%d glFrames=%s", frames,
             (rt.totalMemory() - rt.freeMemory()) >> 20, fp < 0 ? -1 : fp >> 20, Footprint.cpuMs(),
-            ProcessHandle.current().pid(), dataDir, ahead, lastDown, inputMerged, GpuFallbacks.total());
+            ProcessHandle.current().pid(), dataDir, ahead, lastDown, inputMerged, GpuFallbacks.total(), hw.presented,
+            dev.apksim.video.EglWindow.counts());
       }
       case "redraw" -> {
         // Draws a frame now even if nothing changed (a frame stream that just started needs the current screen).

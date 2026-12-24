@@ -172,11 +172,13 @@ final class HwRenderer {
     boolean tracing = dev.apksim.trace.PerfettoTracer.enabled;
     if (tracing) dev.apksim.trace.PerfettoTracer.beginSection("gfx", "HwRenderer.recordOnly");
     try {
+      dev.apksim.video.VideoSurfaces.unseenFrame = true;
       for (View root : roots) {
         if (drawn(root)) recording(root);
       }
       recorded.clear();
     } finally {
+      dev.apksim.video.VideoSurfaces.unseenFrame = false;
       if (tracing) dev.apksim.trace.PerfettoTracer.endSection("gfx");
     }
   }
@@ -347,6 +349,7 @@ final class HwRenderer {
     if (tracing) dev.apksim.trace.PerfettoTracer.beginSection("gfx", "HwRenderer.draw");
     try {
     long t0 = System.nanoTime();
+    dev.apksim.video.VideoSurfaces.readAll();  // pictures left unread while nothing showed the screen
     boolean pictures = PictureFrames.waiting();
     if (pictures) {
       finish();

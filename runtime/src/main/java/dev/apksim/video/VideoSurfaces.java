@@ -23,6 +23,10 @@ public final class VideoSurfaces {
   private static final class Entry {
     final View view;
     volatile Bitmap picture;
+    /** Reads a newer picture than [picture], which its producer has not read yet ({@link #unread}), or null. */
+    volatile java.util.function.Supplier<Bitmap> unread;
+    /** Counts the unread pictures: one that comes while another is read stays unread. Guarded by readers. */
+    long unreadCount;
     /** The picture's {@link #turn()}. Guarded by readers. */
     long turn;
     // HWUI can rasterize the preceding display list while the main thread records its successor.
@@ -206,6 +210,8 @@ public final class VideoSurfaces {
     // PictureCanvas is a software recording canvas. Ordinary software copies finish synchronously.
     boolean recording = canvas != null && (canvas.isHardwareAccelerated()
         || canvas.getClass().getName().equals("android.graphics.Picture$PictureCanvas"));
+    // A frame that nothing shows is recorded with the picture the view had: whatever draws it reads the new one first (readAll).
+    if (!(recording && unseenFrame)) read(ENTRIES.get(surface));
     Bitmap frame;
     synchronized (readers) {
       Entry e = ENTRIES.get(surface);
@@ -233,7 +239,65 @@ public final class VideoSurfaces {
   /** The picture [surface]'s view shows now, or null. */
   public static Bitmap picture(SurfaceTexture surface) {
     Entry e = surface == null ? null : ENTRIES.get(surface);
+    read(e);
     return e == null ? null : e.picture;
+  }
+
+  /** The Host is recording a frame that nothing shows (HwRenderer): the views in it need no pixels yet. Main thread. */
+  public static boolean unseenFrame;
+
+  /**
+   * [surface]'s producer has a new picture and did not read it, as nothing shows the screen ({@link dev.apksim.Host#unseen},
+   * EglWindow): [source] reads it, once, when something wants the view's picture, and answers null when it has none (any
+   * more). The view and its listener hear of it as of any other picture.
+   */
+  static void unread(SurfaceTexture surface, java.util.function.Supplier<Bitmap> source) {
+    Entry e = ENTRIES.get(surface);
+    if (e == null) return;
+    synchronized (readers) {
+      if (ENTRIES.get(surface) != e) return;
+      e.turn = turn();
+      e.unread = source;
+      e.unreadCount++;
+    }
+    published.incrementAndGet();
+    e.pictures.incrementAndGet();
+    e.producer = true;
+    tell(surface, e);
+  }
+
+  /** Reads the picture [e]'s producer left unread, if any. Any thread; never with the lock held, as the read can take a while. */
+  private static void read(Entry e) {
+    java.util.function.Supplier<Bitmap> source = e == null ? null : e.unread;
+    if (source == null) return;
+    long count;
+    synchronized (readers) {
+      count = e.unreadCount;
+    }
+    Bitmap picture = source.get();
+    synchronized (readers) {
+      if (e.unread != source) return;  // a picture published since is the newer one
+      if (e.unreadCount == count) e.unread = null;
+      if (picture == null) return;
+      pin(picture);
+      Bitmap old = e.picture;
+      e.picture = picture;
+      unpin(old);
+    }
+  }
+
+  /**
+   * Before a frame is drawn: every view has its newest picture, and one that was recorded with an older one is drawn
+   * again. Main thread.
+   */
+  public static void readAll() {
+    for (Entry e : ENTRIES.values()) {
+      if (e.unread == null) continue;
+      read(e);
+      if (e.view instanceof TextureView view) PictureFrames.arrived(view, e.picture);
+      else e.view.invalidate();
+      if (e.view.isDirty()) dev.apksim.Host.displayListLost(e.view.getRootView());
+    }
   }
 
   /**
@@ -327,6 +391,7 @@ public final class VideoSurfaces {
       pin(picture);
       Bitmap old = e.picture;
       e.picture = picture;
+      e.unread = null;  // older than this one
       unpin(old);
     }
     if (picture != null) {
@@ -334,18 +399,24 @@ public final class VideoSurfaces {
       e.pictures.incrementAndGet();
       e.producer = true;
     }
-    if (!e.posted.compareAndSet(false, true)) return true;
+    tell(surface, e);
+    return true;
+  }
+
+  /** Tells the view of [surface] and its listener on the main thread that it has a new picture, once however fast they come. */
+  private static void tell(SurfaceTexture surface, Entry e) {
+    if (!e.posted.compareAndSet(false, true)) return;
     e.main.post(() -> {
       e.posted.set(false);  // before the view is drawn: a picture that comes meanwhile posts again
       if (ENTRIES.get(surface) != e) return;
       if (e.view instanceof TextureView view) {
-        TextureView.SurfaceTextureListener l = ReflectionHelpers.getField(view, "mListener");
+        TextureView.SurfaceTextureListener l = view.getSurfaceTextureListener();
         if (l != null) l.onSurfaceTextureUpdated(surface);
-        PictureFrames.arrived(view, e.picture);
+        if (e.unread != null) PictureFrames.unread(view);
+        else PictureFrames.arrived(view, e.picture);
       } else {
         e.view.invalidate();
       }
     });
-    return true;
   }
 }

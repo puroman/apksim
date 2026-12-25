@@ -16,6 +16,8 @@ public final class HwuiPatch {
   private static final int ALL = 7;
   private static boolean done;
   private static boolean loaded;
+  /** Buffers the screen has had: the first frame into a new one is all of the screen, whatever came with it. */
+  private static volatile int screens;
   private static volatile boolean pictures;
 
   private HwuiPatch() {}
@@ -42,7 +44,7 @@ public final class HwuiPatch {
     long[] n = nativeBlurs();
     String blurs = " | blurred masks: " + n[0] + " kept, " + n[1] + " computed, " + n[2] / 1024 + " KB";
     try {
-      return blurs + " | frames of a picture alone: " + nativePictureFrames();
+      return blurs + " | frames of a picture alone: " + nativePictureFrames() + ", screen buffers: " + screens;
     } catch (UnsatisfiedLinkError e) {
       return blurs;  // a runtime folder built before picture frames
     }
@@ -83,8 +85,9 @@ public final class HwuiPatch {
     return nativeCopy(nativeOf(to), nativeOf(from));
   }
 
-  /** The buffer the screen's frames are drawn into. */
+  /** The buffer the screen's frames are drawn into: another one after a resize, and after a trim gave the last one back. */
   static void screen(ByteBuffer pixels) {
+    screens++;
     if (pictures) nativeScreen(pixels);
   }
 

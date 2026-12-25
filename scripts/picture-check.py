@@ -5,6 +5,10 @@ instances take the same steps on testapks/picture-fixture, one with HWUI as Robo
 which draws all of every frame), and after each step the screens must be the same to the pixel. Where the picture is on
 the screen alone the frames must be such partial ones, and where a blur, a layer or an effect shows it too, whole ones.
 
+A screen that stands still gives its buffer back (after 3 s, after 2 s when memory grew, at once when the system runs
+short of it), and the first frame into a new buffer is whole. One step waits for that on purpose. On a busy machine it
+can happen before any step, so a step whose pictures came to a new buffer (`shaders`: screen buffers) is taken once more.
+
     scripts/picture-check.py [--stock]     macOS; about a minute. --stock checks HWUI as shipped, which fails"""
 from pathlib import Path
 import concurrent.futures
@@ -87,8 +91,9 @@ class Instance:
                               capture_output=True, text=True).stdout
 
     def take(self, step, number):
-        """Takes the step; the pictures repainted alone in it, the frames drawn in it and the screen after it."""
-        alone, before, frames = self.alone(), self.text().count(": shown "), self.frames()
+        """Takes the step; the pictures repainted alone in it, the frames drawn in it, the screen after it, and the buffers
+        the screen got in it."""
+        (alone, buffers), before, frames = self.alone(), self.text().count(": shown "), self.frames()
         if step.startswith("late "):
             time.sleep(LATE)
             step = step[5:]
@@ -103,14 +108,15 @@ class Instance:
         frames = self.frames() - frames
         shot = self.shots / f"{number:02}-{re.sub('[^a-z0-9]+', '-', step)}.png"
         self.ask("shot", str(shot))  # waits for the frame, so the count has it
-        return self.alone() - alone, frames, pixels(shot)
+        now = self.alone()
+        return now[0] - alone, frames, pixels(shot), now[1] - buffers
 
     def frames(self):
         return int(re.search(r"frames=(\d+)", self.ask("stats"))[1])
 
     def alone(self):
-        got = re.search(r"frames of a picture alone: (\d+)", self.ask("shaders"))
-        return int(got[1]) if got else 0
+        got = re.search(r"frames of a picture alone: (\d+), screen buffers: (\d+)", self.ask("shaders"))
+        return (int(got[1]), int(got[2])) if got else (0, 0)
 
     def quit(self):
         self.ask("quit")
@@ -137,9 +143,16 @@ with concurrent.futures.ThreadPoolExecutor(2) as both:
     try:
         last = None
         for number, (step, alone) in enumerate(STEPS):
-            a, b = both.submit(stock.take, step, number), both.submit(ours.take, step, number)
-            (_, _, want), (got, frames, have) = a.result(), b.result()
             pictures = int(step.partition("&n=")[2] or 1)
+            for again in False, True:
+                a, b = both.submit(stock.take, step, number), both.submit(ours.take, step, number)
+                (_, _, want, _), (got, frames, have, buffers) = a.result(), b.result()
+                # The screen gave its buffer back before these pictures (still for seconds on a busy machine, or memory
+                # ran short): they came to a new one, which is drawn whole, as it must be. Once more, then.
+                if again or not (alone is True and buffers and want == have and got < max(1, pictures - 1)):
+                    break
+                print(f"     {number:02} {step}: the screen had a new buffer, so its frame was whole; once more", flush=True)
+                last = want
             wrong = []
             if want != have or len(want) < 1 << 20:
                 wrong.append("the screen is not what a whole redraw shows")
@@ -147,6 +160,8 @@ with concurrent.futures.ThreadPoolExecutor(2) as both:
                 wrong.append("the picture did not change")
             if alone is True and got < max(1, pictures - 1) or alone is False and got:  # two pictures may meet in one frame
                 wrong.append(f"{got} of {pictures} frames repainted the picture alone")
+            if step.startswith("late ") and not buffers and "--stock" not in sys.argv:
+                wrong.append("the screen kept its buffer")
             if alone in (STILL, ONCE) and frames > (alone == ONCE):
                 wrong.append(f"{frames} frames drawn for {pictures} pictures of a view that is not shown")
             failed += bool(wrong)

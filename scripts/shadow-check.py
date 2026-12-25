@@ -4,7 +4,7 @@ again"), on testapks/shadow-fixture: twelve cards that never change, and a dot t
 run, one with HWUI as Robolectric ships it (-Dapksim.hwui=stock), and each kind of shadow, in a hardware layer and not, must
 
  - look the same in both, to the pixel (below the dot);
- - as a path, be blurred once and then taken from the kept masks;
+ - as a path, be blurred once and then taken from the kept masks, also where the window shows a part of it;
  - in a hardware layer, not be drawn at all once the layer is, and cost about what a layer without shadows does.
 
     scripts/shadow-check.py [--stock]     macOS; about half a minute. --stock checks HWUI as shipped, which fails"""
@@ -48,8 +48,8 @@ class Instance:
         return subprocess.run([sys.executable, str(ROOT / "scripts/ctl.py"), "@" + self.port, *command], env=self.env,
                               capture_output=True, text=True).stdout
 
-    def show(self, shadow, layer):
-        self.ask("open", f"shadowfixture://show?shadow={shadow}&layer={str(layer).lower()}")
+    def show(self, shadow, layer, cut=None):
+        self.ask("open", f"shadowfixture://show?shadow={shadow}&layer={str(layer).lower()}" + (f"&cut={cut}" if cut else ""))
         time.sleep(1)
 
     def counts(self):
@@ -115,6 +115,25 @@ try:
                     check((kept, computed) == (0, 0), f"{name}: no blur in {frames} frames, got {kept} kept and {computed} computed")
                 else:
                     check(computed == 0 and kept >= 11 * frames, f"{name}: {frames} frames took every blur from the kept masks, got {kept} kept and {computed} computed")
+    # The last row and the right column beyond the window, all but some pixels: a shadow that the clip cuts is rasterized
+    # only where the clip has it, and its blur is to come from the kept one of the whole shadow. With 110 px the clip cuts
+    # the round corners, where the part differs from the whole by rounding and is blurred anew in those places alone.
+    for i in (stock, ours):
+        i.show("path", False)
+    a = ours.counts()
+    for cut in (150, 110, 70, 30):
+        shots = []
+        for i in (stock, ours):
+            i.show("path", False, cut)
+            shot = i.shots / f"path-cut-{cut}.png"
+            i.ask("shot", str(shot))
+            shots.append(pixels(shot))
+        check(shots[0] == shots[1] and len(shots[0]) > 1 << 20, f"path with {cut} px of the last cards in the window: the same picture as stock HWUI draws")
+    if a[3] is not None:
+        computed = ours.counts()[3] - a[3]
+        parts = re.search(r"cut from a whole one: (\d+) \((\d+) blurred in places\)", ours.ask("shaders"))
+        check(computed == 0 and parts and int(parts[1]) > int(parts[2]) > 0,
+              f"path cut by the window: every blur from the kept masks, got {computed} computed and {parts[0] if parts else 'no parts'}")
     ratio = cost["path in a layer"] / cost["none in a layer"]
     check(ratio < 1.45, f"a layer with shadows costs {cost['path in a layer']:.1f} ms of CPU a frame, one without {cost['none in a layer']:.1f}: {ratio:.2f} times")
 finally:

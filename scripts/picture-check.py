@@ -4,6 +4,7 @@
 instances take the same steps on testapks/picture-fixture, one with HWUI as Robolectric ships it (-Dapksim.hwui=stock,
 which draws all of every frame), and after each step the screens must be the same to the pixel. Where the picture is on
 the screen alone the frames must be such partial ones, and where a blur, a layer or an effect shows it too, whole ones.
+The blurring views' layers must have been drawn in part (rendering.md, the same section), which the same screens cover.
 
 Every frame is drawn, as with a window (-Dapksim.lazyRaster=false): headless, frames that nothing shows are not, and there
 would be one frame a step to count. --unseen leaves that as it is and compares the screens alone: each is then drawn for
@@ -160,6 +161,11 @@ with concurrent.futures.ThreadPoolExecutor(2) as both:
             failed += bool(wrong)
             last = want
             print(("FAIL " if wrong else "ok   ") + f"{number:02} {step}: " + ("; ".join(wrong) or f"the same screen, {got} partial frames"), flush=True)
+        # The blurring views show a part of their layers, which hold the whole page.
+        parts = re.search(r"layers drawn in part: (\d+)", ours.ask("shaders"))
+        if not unseen and "--stock" not in sys.argv and not (parts and int(parts[1])):
+            failed += 1
+            print("FAIL no layer was drawn in part", flush=True)
     finally:
         stock.quit()
         ours.quit()

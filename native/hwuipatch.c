@@ -57,10 +57,12 @@ static void (*render_layers)(void *pipeline, void *queue, bool opaque);
 static void (*clear_queue)(void *queue);
 
 static void render_kept_layers(void *pipeline, const void *queue, bool opaque);
+static void draw_parts(void *queue);
 static _Atomic(const void *) rendering;  // the queue being drawn
 
 static void render_then_clear(void *pipeline, void *queue, bool opaque) {
   render_kept_layers(pipeline, queue, opaque);
+  draw_parts(queue);
   rendering = queue;
   render_layers(pipeline, queue, opaque);
   rendering = NULL;
@@ -333,6 +335,198 @@ static Frame get_frame_kept(void *pipeline) {
   return frame;
 }
 
+static bool meet(FloatRect *a, float left, float top, float right, float bottom);
+
+// ---- Layers the screen shows a part of. A view that blurs what is behind it draws all of that into a layer the size of
+// the window and shows the part behind itself (blur libraries do, from Android 12 on), and a page that scrolls damages all
+// of every such layer: with six of them the page was drawn seven times a frame. What a frame takes from a layer is known
+// when the layer's picture is drawn: where it goes, cut by the clip, and what the layer's filter reads for that. The next
+// whole frame of the screen draws that part of the layer's damage and no more, and `valid` is where the layer still is as
+// its display list has it. A frame that took more than that (the view moved, the layer went into another layer or to
+// another renderer) is drawn again once it is over, with the layer whole and all the layers it had queued, and the layer
+// stays whole for WHOLE_FRAMES frames.
+// Not for a layer whose effect may read any part of it (HwuiPatch.wholeLayers), and a layer drawn in part is drawn whole
+// once it rests (`cut`).
+typedef struct {
+  char *node;  // `held` has a reference
+  const void *surface;
+  IntRect need;  // what the last whole frame took from it, when `known`
+  IntRect valid;  // where it is up to date
+  IntRect seen;  // what this frame took so far
+  int whole;  // whole frames it is still drawn whole in
+  bool known;
+  uint64_t cut;  // when what it shows was last drawn with less than its damage for a clip; 0: not since it was whole
+} Part;
+enum { PARTS = 16, WHOLE_FRAMES = 30, RENDERED = 76 };
+static const uint64_t REST = 100 * 1000000ull;  // a cut layer left alone this long is drawn whole
+
+static const IntRect ALL = {-(1 << 28), -(1 << 28), 1 << 28, 1 << 28};
+static const FloatRect ALL_OF_IT = {0, 0, 1 << 28, 1 << 28};  // the queue cuts it to the layer
+static Part parts[PARTS];
+static Queue held, held_next, queued;  // `queued`: what the frame under way had to draw, as it came
+static _Atomic(pthread_t) drawing;  // HWUI's render thread while it draws a frame, of any renderer
+static bool whole_frame;  // of the screen
+static bool again;  // the frame is being drawn again
+static _Atomic bool parts_off;
+static _Atomic uint64_t cut_first;  // the least `cut` of the cut layers; 0 with none
+static _Atomic bool settle;  // the next whole frame of the screen draws whole the cut layers that rest
+static _Atomic uint64_t part_layers, part_agains;
+
+static bool none(IntRect r) { return r.left >= r.right || r.top >= r.bottom; }
+static IntRect both(IntRect a, IntRect b) {
+  return (IntRect){a.left > b.left ? a.left : b.left, a.top > b.top ? a.top : b.top, a.right < b.right ? a.right : b.right,
+                   a.bottom < b.bottom ? a.bottom : b.bottom};
+}
+static IntRect either(IntRect a, IntRect b) {
+  if (none(a)) return b;
+  if (none(b)) return a;
+  return (IntRect){a.left < b.left ? a.left : b.left, a.top < b.top ? a.top : b.top, a.right > b.right ? a.right : b.right,
+                   a.bottom > b.bottom ? a.bottom : b.bottom};
+}
+static bool within(IntRect a, IntRect b) {
+  return none(a) || (a.left >= b.left && a.top >= b.top && a.right <= b.right && a.bottom <= b.bottom);
+}
+
+static const void *layer_surface(const char *node) {
+  const void *const *layer = *(const void *const *const *)(node + 0x4c0);
+  return layer ? *layer : NULL;
+}
+static bool stretched(const char *node) { return *(const float *)(node + 0x138) != 0 || *(const float *)(node + 0x13c) != 0; }
+
+// A frame starts. Layers that are gone give their places back.
+static void parts_begin(void) {
+  bool gone = false;
+  for (Part *p = parts; p != parts + PARTS; p++) {
+    if (!p->node) continue;
+    p->seen = (IntRect){0};
+    if (layer_surface(p->node) != p->surface) {
+      p->node = NULL;
+      gone = true;
+    }
+  }
+  if (!gone) return;
+  for (Part *p = parts; p != parts + PARTS; p++) {
+    if (p->node) enqueue_layer(&held_next, p->node, MARK);
+  }
+  clear_queue(&held);
+  Queue empty = held;
+  held = held_next;
+  held_next = empty;
+}
+
+// The layers a frame is about to draw. In a whole frame of the screen: of each, the part of its damage the last one took.
+static void draw_parts(void *layers) {
+  Queue *queue = layers;
+  if (!pthread_equal(drawing, pthread_self())) return;
+  if (!again) {
+    for (Entry *e = queue->begin; e != queue->end; e++) enqueue_layer(&queued, e->node, e->damage);
+  }
+  if (!whole_frame) return;
+  uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+  if (settle) {
+    settle = false;
+    for (Part *p = parts; p != parts + PARTS; p++) {
+      if (!p->node || !p->cut || (now - p->cut < REST && !parts_off)) continue;
+      enqueue_layer(queue, p->node, ALL_OF_IT);
+      p->valid = ALL;
+      p->cut = 0;
+      if (!p->whole) p->whole = 1;
+    }
+  }
+  if (parts_off) return;
+  for (Entry *e = queue->begin; e != queue->end; e++) {
+    const char *layer = *(const char *const *)(e->node + 0x4c0);
+    if (!layer || !*(const void *const *)layer) continue;
+    Part *p = NULL, *spare = NULL;
+    for (Part *q = parts; q != parts + PARTS; q++) {
+      if (q->node == e->node) p = q;
+      if (!q->node && !spare) spare = q;
+    }
+    bool fresh = !layer[RENDERED] || (p && p->surface != *(const void *const *)layer);  // a new layer is all damage
+    if (!p) {
+      if (!spare) continue;
+      p = spare;
+      fresh = true;
+      enqueue_layer(&held, e->node, MARK);
+    }
+    if (fresh) *p = (Part){.node = e->node, .surface = *(const void *const *)layer, .valid = ALL};
+    if (p->whole) {
+      p->whole--;
+      continue;
+    }
+    if (!p->known || stretched(p->node)) continue;
+    IntRect damage = {floorf(e->damage.left), floorf(e->damage.top), ceilf(e->damage.right), ceilf(e->damage.bottom)};
+    IntRect part = both(damage, p->need);
+    if (!memcmp(&part, &damage, sizeof part)) continue;
+    // A shape that the clip cuts gets edges a touch off those of the whole shape (Skia clips them before it rounds them),
+    // so what is drawn here may differ by a level in a few pixels until the layer is drawn whole (see `settle`).
+    if (!none(part)) p->cut = now;
+    // Not nothing: renderLayerImpl returns false for a layer with no damage in its bounds, which ends the pass.
+    else part = (IntRect){damage.left, damage.top, damage.left + 1, damage.top + 1};
+    e->damage = (FloatRect){part.left, part.top, part.right, part.bottom};
+    p->valid = both(p->valid, p->need);
+    part_layers++;
+  }
+}
+
+// An image is drawn on a device: a layer's picture when it is the one the layer's node has kept (0x4e8, what its filter
+// made of the layer) or has the layer's own pixels.
+static void part_drawn(const char *device, const char *image, const float *m, const FloatRect *dst) {
+  if (!pthread_equal(drawing, pthread_self())) return;
+  for (Part *p = parts; p != parts + PARTS; p++) {
+    if (!p->node || (*(const char *const *)(p->node + 0x4e8) != image && pixels_at(image, 0x30) != pixels_at(p->surface, 0x48))) continue;
+    IntRect took = ALL;
+    if (pixels_at(device, 0x138) == screen && m[1] == 0 && m[3] == 0 && m[6] == 0 && m[7] == 0 && m[8] == 1 && m[0] > 0 && m[4] > 0) {
+      IntRect clip = clip_bounds(device);
+      FloatRect part = *dst;
+      if (!meet(&part, (clip.left - m[2]) / m[0] - 1, (clip.top - m[5]) / m[4] - 1, (clip.right - m[2]) / m[0] + 1, (clip.bottom - m[5]) / m[4] + 1)) {
+        took = (IntRect){0};
+      } else {
+        took = (IntRect){floorf(part.left) - 1, floorf(part.top) - 1, ceilf(part.right) + 1, ceilf(part.bottom) + 1};
+        const void *filter = *(const void *const *)(p->node + 0x120);
+        if (filter) {
+          static const float identity[10] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+          took = filter_bounds(filter, &took, identity, 1, NULL);  // what the filter reads for it
+          took = (IntRect){took.left - 2, took.top - 2, took.right + 2, took.bottom + 2};
+        }
+      }
+    }
+    p->seen = either(p->seen, took);
+    return;
+  }
+}
+
+// The frame is drawn. True when it showed of a layer what was not up to date: those layers are queued whole, and after
+// them all that the frame had queued, for the frame to be drawn again.
+static bool parts_end(void *layers) {
+  bool more = false;
+  uint64_t first = 0;
+  for (Part *p = parts; p != parts + PARTS; p++) {
+    if (!p->node) continue;
+    if (stretched(p->node)) p->seen = ALL;  // drawn by a shader, which no device tells from another
+    if (!within(p->seen, p->valid)) {
+      enqueue_layer(layers, p->node, ALL_OF_IT);
+      p->valid = ALL;
+      p->known = false;
+      p->cut = 0;
+      if (p->whole < WHOLE_FRAMES) p->whole = WHOLE_FRAMES;
+      more = true;
+    } else if (whole_frame) {
+      p->need = p->seen;
+      p->known = true;
+    }
+    p->seen = (IntRect){0};
+    if (p->cut && (!first || p->cut < first)) first = p->cut;
+  }
+  cut_first = first;
+  if (more) {
+    for (Entry *e = queued.begin; e != queued.end; e++) enqueue_layer(layers, e->node, e->damage);
+    part_agains++;
+  }
+  clear_queue(&queued);
+  return more;
+}
+
 static DrawResult draw_changed(void *pipeline, const Frame *frame, const FloatRect *clip, const FloatRect *dirty, const void *light,
                                void *layers, const void *content, bool opaque, const void *shadow, const void *nodes, void *profiler,
                                const void *params, void *mutex) {
@@ -341,7 +535,7 @@ static DrawResult draw_changed(void *pipeline, const Frame *frame, const FloatRe
   if (on_screen) {
     if (copied) kept_old = true;
     copied = false;
-    if (picture_frame && !memcmp(clip, &MARK, sizeof MARK)) {
+    if (picture_frame && !settle && !memcmp(clip, &MARK, sizeof MARK)) {
       clip = dirty = &repaint;
       picture_frames++;
     } else {
@@ -358,7 +552,18 @@ static DrawResult draw_changed(void *pipeline, const Frame *frame, const FloatRe
       if (!any) forget_kept = true;
     }
   }
+  whole_frame = on_screen && clip == &all;
+  parts_begin();
+  drawing = pthread_self();
   DrawResult result = draw(pipeline, frame, clip, dirty, light, layers, content, opaque, shadow, nodes, profiler, params, mutex);
+  // Again while it showed of a layer what was not up to date. Once, as a rule: those layers are whole then.
+  for (int i = 0; i < PARTS && parts_end(layers); i++) {
+    again = true;
+    result = draw(pipeline, frame, clip, dirty, light, layers, content, opaque, shadow, nodes, profiler, params, mutex);
+  }
+  again = false;
+  clear_queue(layers);
+  drawing = NULL;
   frame_thread = NULL;
   // The original reports no swap, so CanvasContext takes the surface for a new one, and all of it for damaged, in each frame.
   // Its flag for that (0x25d) is taken back here; reporting a swap would also have it skip frames that come close together.
@@ -482,6 +687,7 @@ static void draw_image_seen(void *device, const void *image, const FloatRect *sr
     kept_seen = true;
   }
   os_unfair_lock_unlock(&watch_lock);
+  part_drawn(device, image, m, dst);
   draw_image(device, image, src, dst, sampling, paint, constraint);
 }
 
@@ -643,6 +849,30 @@ JNIEXPORT void JNICALL Java_dev_apksim_HwuiPatch_nativeRepaint(JNIEnv *env, jcla
   repaint = (FloatRect){left, top, right, bottom};
   picture_frame = left < right;
 }
+
+// Layers drawn in part and frames drawn again for a layer, since the start.
+JNIEXPORT jlongArray JNICALL Java_dev_apksim_HwuiPatch_nativeParts(JNIEnv *env, jclass cls) {
+  jlong values[2] = {(jlong)part_layers, (jlong)part_agains};
+  jlongArray out = (*env)->NewLongArray(env, 2);
+  if (out) (*env)->SetLongArrayRegion(env, out, 0, 2, values);
+  return out;
+}
+
+// Since when a layer drawn in part where it shows has been left like that, of those the longest (0 with none), and the
+// milliseconds since.
+JNIEXPORT jlongArray JNICALL Java_dev_apksim_HwuiPatch_nativePartRest(JNIEnv *env, jclass cls) {
+  uint64_t since = cut_first;
+  jlong values[2] = {(jlong)since, since ? (jlong)((clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - since) / 1000000) : 0};
+  jlongArray out = (*env)->NewLongArray(env, 2);
+  if (out) (*env)->SetLongArrayRegion(env, out, 0, 2, values);
+  return out;
+}
+
+// The next whole frame draws whole the layers left like that for REST.
+JNIEXPORT void JNICALL Java_dev_apksim_HwuiPatch_nativeSettle(JNIEnv *env, jclass cls) { settle = true; }
+
+// From now on every layer is drawn whole, those drawn in part by now in the next whole frame.
+JNIEXPORT void JNICALL Java_dev_apksim_HwuiPatch_nativeWholeLayers(JNIEnv *env, jclass cls) { parts_off = settle = true; }
 
 JNIEXPORT jlong JNICALL Java_dev_apksim_HwuiPatch_nativePictureFrames(JNIEnv *env, jclass cls) { return (jlong)picture_frames; }
 #endif

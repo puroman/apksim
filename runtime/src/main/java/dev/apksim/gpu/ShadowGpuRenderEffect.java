@@ -16,6 +16,17 @@ import org.robolectric.util.reflector.Static;
 @Implements(value = RenderEffect.class, callNativeMethodsByDefault = true)
 public class ShadowGpuRenderEffect extends ShadowNativeRenderEffect {
   private GpuFallbacks.Reason reason = GpuFallbacks.Reason.layerOther;
+  private boolean near;
+
+  /** Whether [effect] reads only next to what it draws, as far as its bounds say: a blur that does not repeat its edges. */
+  static boolean near(RenderEffect effect) {
+    return Shadow.<ShadowGpuRenderEffect>extract(effect).near;
+  }
+
+  private static RenderEffect near(RenderEffect effect, boolean near) {
+    Shadow.<ShadowGpuRenderEffect>extract(effect).near = near;
+    return effect;
+  }
 
   static GpuFallbacks.Reason reason(RenderEffect effect) {
     return Shadow.<ShadowGpuRenderEffect>extract(effect).reason;
@@ -28,17 +39,17 @@ public class ShadowGpuRenderEffect extends ShadowNativeRenderEffect {
 
   @Implementation
   protected static RenderEffect createChainEffect(RenderEffect outer, RenderEffect inner) {
-    return mark(reflector(Factory.class).createChainEffect(outer, inner), GpuFallbacks.Reason.layerChain);
+    return near(mark(reflector(Factory.class).createChainEffect(outer, inner), GpuFallbacks.Reason.layerChain), near(outer) && near(inner));
   }
 
   @Implementation
   protected static RenderEffect createBlurEffect(float x, float y, RenderEffect input, Shader.TileMode mode) {
-    return mark(reflector(Factory.class).createBlurEffect(x, y, input, mode), GpuFallbacks.Reason.layerBlur);
+    return near(mark(reflector(Factory.class).createBlurEffect(x, y, input, mode), GpuFallbacks.Reason.layerBlur), mode != Shader.TileMode.REPEAT && near(input));
   }
 
   @Implementation
   protected static RenderEffect createBlurEffect(float x, float y, Shader.TileMode mode) {
-    return mark(reflector(Factory.class).createBlurEffect(x, y, mode), GpuFallbacks.Reason.layerBlur);
+    return near(mark(reflector(Factory.class).createBlurEffect(x, y, mode), GpuFallbacks.Reason.layerBlur), mode != Shader.TileMode.REPEAT);
   }
 
   @ForType(RenderEffect.class)

@@ -154,6 +154,7 @@ final class HwRenderer {
       if (interval < 100_000_000L) intervals[(int) (intervalCount++ % intervals.length)] = interval;
       dev.apksim.gpu.TrackedRuntimeShader.rasterBusy = false;
       idle.release();
+      HwuiPatch.drawn(main);
     }
   }
 
@@ -393,6 +394,7 @@ final class HwRenderer {
     android.graphics.Rect repaint = pictures ? PictureFrames.show() : null;
     // Only into the buffer that has the last frame: after a trim or a resize the reader is a new one, with nothing in it.
     HwuiPatch.repaint(onlyPictures && reader != null && screenOf == reader ? repaint : null);
+    HwuiPatch.frame();
     if (reader == null) {
       reader = dev.apksim.camera.ShadowSimImageReader.raster(width, height, 2);
       surface = reader.getSurface();

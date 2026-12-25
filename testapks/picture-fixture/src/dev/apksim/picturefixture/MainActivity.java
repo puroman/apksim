@@ -148,6 +148,10 @@ public class MainActivity extends Activity {
       case "small" -> picture.getSurfaceTexture().setDefaultBufferSize(100, 90);
       case "not-small" -> picture.getSurfaceTexture().setDefaultBufferSize(picture.getWidth(), picture.getHeight());
       case "scroll" -> scroll.scrollBy(0, (int) (13 * dp));
+      case "row" -> {  // under the header and beside it: each frame draws a part of the header's layer, and a part of that
+        TextView row = (TextView) ((FrameLayout) scroll.getChildAt(0)).getChildAt(0);
+        row.setText("Row 0 " + (row.getText().length() % 7));
+      }
       case "top" -> scroll.scrollTo(0, 0);
       case "header-over" -> {  // the blur view itself is not drawn again: its layer is what it was
         header.setTranslationX(100 * dp);

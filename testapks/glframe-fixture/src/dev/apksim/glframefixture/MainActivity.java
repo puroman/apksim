@@ -13,6 +13,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.view.TextureView;
+import android.view.View;
 import android.widget.FrameLayout;
 
 /**
@@ -81,6 +82,11 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
     if (what.equals("resize")) {
       small = !small;
       view.setLayoutParams(place());
+      view.post(() -> shown(what));
+      return;
+    }
+    if (what.equals("hide") || what.equals("show")) {
+      view.setVisibility(what.equals("hide") ? View.INVISIBLE : View.VISIBLE);
       view.post(() -> shown(what));
       return;
     }

@@ -8,6 +8,7 @@ leave the screen undrawn again when it goes:
  - `shot`, `adb screencap`, a frame stream (`stream`), `record start|stop` and `adb screenrecord`;
  - after the view changed size, after a rotation, with EGL_BUFFER_PRESERVED, from the background;
  - after the app destroyed the window's surface, or its context and then the surface (the view keeps its last frame);
+ - after the idle trim gave the screen's buffer back, and with the view not visible (no frame of the window then);
  - with OpenGL ES 1, where frames cannot be kept and are read at each swap as before.
 
     scripts/kept-frame-check.py     macOS; about a minute. The adb steps are left out where there is no adb."""
@@ -117,6 +118,10 @@ class Instance:
         line = self.ask("stats")
         return (int(re.search(r"drawn=(\d+)", line)[1]), *map(int, re.search(r"glFrames=(\d+)/(\d+)/(\d+)", line).groups()))
 
+    def frames(self):
+        """Frames of the window, drawn or only recorded."""
+        return int(re.search(r"frames=(\d+)", self.ask("stats"))[1])
+
     def spot(self, size, quarter=None):
         """The middle of the view, or of one quarter of it (bit 0: right, bit 1: top), in a picture of [size]."""
         left, top, width, height = self.at
@@ -130,6 +135,7 @@ class Instance:
         self.ask("shot", str(path))
         width, height, pixel = png_pixels.read_png(str(path))
         self.shot_size = (width, height)
+        self.beside = tuple(pixel(width - 4, height // 2)[:3])  # the window's white, far from the view
         return tuple(pixel(*self.spot((width, height), quarter))[:3])
 
     def jpeg(self, data, name):
@@ -293,6 +299,31 @@ def main():
         last = app.go("draw&n=2")
         got = app.shot("opened-context")
         check(got == colour(last), f"a new context and surface: frame {last}, got {frame_of(got, 0, last, 0)}")
+
+        # The screen's buffer is given back after 3 s still (Host's idle trim): the frame after that is all of the screen,
+        # not the view's part of it in a new, empty buffer.
+        last = app.go("draw&n=2")
+        app.shot("before-trim")
+        before = app.beside
+        time.sleep(5)
+        last = app.go("draw")
+        got = app.shot("after-trim")
+        check(got == colour(last) and app.beside == before == (255, 255, 255),
+              f"a frame after the idle trim: frame {last}, got {frame_of(got, 0, last, 0)}, and beside the view {app.beside}, {before} before")
+
+        # A view that is not visible: its frames go on, and the window records no frame for them.
+        app.go("hide")
+        app.go("run")
+        time.sleep(0.3)
+        a = app.frames()
+        time.sleep(0.5)
+        b = app.frames()
+        last = app.go("stop")
+        check(b == a, f"a view that is not visible: {b - a} frames of the window in 0.5 s of its pictures")
+        app.go("show")
+        time.sleep(0.3)
+        got = app.shot("shown-again")
+        check(got == colour(last), f"visible again: frame {last}, got {frame_of(got, 0, last, 0)}")
 
         app.go("es1")
         a = app.stats()

@@ -23,6 +23,8 @@ public final class HwuiPatch {
   private static final long REST_MS = 100;
   private static final java.util.concurrent.atomic.AtomicBoolean resting = new java.util.concurrent.atomic.AtomicBoolean();
   private static volatile boolean wholeWanted;
+  /** Buffers the screen has had: the first frame into a new one is all of the screen, whatever came with it. */
+  private static volatile int screens;
   private static long asked;  // which rest a frame was last asked for: one that did not draw the layers whole is not asked again
   private static volatile boolean pictures;
 
@@ -58,7 +60,7 @@ public final class HwuiPatch {
     String blurs = " | blurred masks: " + n[0] + " kept, " + n[1] + " computed, " + n[2] / 1024 + " KB";
     if (n.length > 4) blurs += ", cut from a whole one: " + n[3] + " (" + n[4] + " blurred in places)";
     try {
-      blurs += " | frames of a picture alone: " + nativePictureFrames();
+      blurs += " | frames of a picture alone: " + nativePictureFrames() + ", screen buffers: " + screens;
       long[] parts = nativeParts();
       return blurs + " | layers drawn in part: " + parts[0] + (wholeLayers ? " (off)" : "") + ", in part now: " + parts[1]
           + ", made whole in motion: " + parts[2] + ", frames drawn again: " + parts[3];
@@ -147,8 +149,9 @@ public final class HwuiPatch {
     return nativeCopy(nativeOf(to), nativeOf(from));
   }
 
-  /** The buffer the screen's frames are drawn into. */
+  /** The buffer the screen's frames are drawn into: another one after a resize, and after a trim gave the last one back. */
   static void screen(ByteBuffer pixels) {
+    screens++;
     if (pictures) nativeScreen(pixels);
   }
 

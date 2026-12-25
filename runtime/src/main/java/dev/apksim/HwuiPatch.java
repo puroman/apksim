@@ -17,6 +17,8 @@ public final class HwuiPatch {
   private static boolean done;
   private static boolean loaded;
   private static boolean wholeLayers;
+  /** The library draws layers in part; one from a runtime folder built before that has none of those functions. */
+  private static volatile boolean parts;
   // Layers drawn in part while the page under them moved are drawn whole once they rest this long.
   private static final long REST_MS = 100;
   private static final java.util.concurrent.atomic.AtomicBoolean resting = new java.util.concurrent.atomic.AtomicBoolean();
@@ -36,7 +38,13 @@ public final class HwuiPatch {
       loaded = true;
       int got = nativeInstall();
       pictures = (got & 4) != 0;
-      if (wholeLayers) nativeWholeLayers();
+      try {
+        nativeParts();
+        parts = true;
+        if (wholeLayers) nativeWholeLayers();
+      } catch (UnsatisfiedLinkError e) {
+        // built before layers were drawn in part: it draws them whole
+      }
       if (got != ALL) System.err.println("[apksim] HWUI is not patched as expected (" + got + " of " + ALL + "): slower, not wrong");
     } catch (UnsatisfiedLinkError e) {
       // a runtime folder built before this: frames are drawn as they were
@@ -47,14 +55,15 @@ public final class HwuiPatch {
   static synchronized String report() {
     if (!loaded) return "";
     long[] n = nativeBlurs();
-    String blurs = " | blurred masks: " + n[0] + " kept, " + n[1] + " computed, " + n[2] / 1024 + " KB, cut from a whole one: " + n[3] + " (" + n[4] + " blurred in places)";
+    String blurs = " | blurred masks: " + n[0] + " kept, " + n[1] + " computed, " + n[2] / 1024 + " KB";
+    if (n.length > 4) blurs += ", cut from a whole one: " + n[3] + " (" + n[4] + " blurred in places)";
     try {
+      blurs += " | frames of a picture alone: " + nativePictureFrames();
       long[] parts = nativeParts();
-      return blurs + " | frames of a picture alone: " + nativePictureFrames()
-          + " | layers drawn in part: " + parts[0] + (wholeLayers ? " (off)" : "") + ", in part now: " + parts[1]
+      return blurs + " | layers drawn in part: " + parts[0] + (wholeLayers ? " (off)" : "") + ", in part now: " + parts[1]
           + ", made whole in motion: " + parts[2] + ", frames drawn again: " + parts[3];
     } catch (UnsatisfiedLinkError e) {
-      return blurs;  // a runtime folder built before picture frames
+      return blurs;  // a runtime folder built before picture frames, or before layers were drawn in part
     }
   }
 
@@ -66,7 +75,7 @@ public final class HwuiPatch {
    * moves on under it) counts as left alone after 5 s (hwuipatch.c LONGEST), so that none stays in part for good.
    */
   static void drawn(android.os.Handler main) {
-    if (!loaded || nativePartRest()[0] == 0 || !resting.compareAndSet(false, true)) return;
+    if (!parts || nativePartRest()[0] == 0 || !resting.compareAndSet(false, true)) return;
     main.postDelayed(() -> rested(main), REST_MS);
   }
 
@@ -100,7 +109,7 @@ public final class HwuiPatch {
   public static synchronized void wholeLayers() {
     if (wholeLayers) return;
     wholeLayers = true;
-    if (loaded) nativeWholeLayers();
+    if (parts) nativeWholeLayers();
   }
 
   /** Whether a frame can repaint only the part of the screen that shows a new picture. */

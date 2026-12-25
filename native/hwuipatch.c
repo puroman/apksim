@@ -40,12 +40,14 @@ static const char *const NAMES[] = {
     "__ZNK13SkImageFilter12filterBoundsERK7SkIRectRK8SkMatrixNS_12MapDirectionEPS1_",
     "__ZNK14SkBitmapDevice13devClipBoundsEv",
     "__ZTVN7android6BitmapE",
+    "__ZNK16SkMaskFilterBase10filterPathERK9SkPathRawRK8SkMatrixRK12SkRasterClipP9SkBlitterN11SkStrokeRec9InitStyleEP15SkResourceCache",
+    "__ZN13SkMaskBuilder9FreeImageEPv",
 };
 // Its LC_UUID, which the linker makes from the contents.
 static const uint8_t LIBRARY[16] = {0x4C, 0x4C, 0x44, 0xAA, 0x55, 0x55, 0x31, 0x44, 0xA1, 0x43, 0x5C, 0x91, 0xFE, 0xA9, 0x0A, 0x43};
 enum {
   PIPELINE_VTABLE, RENDER_LAYERS, CLEAR_QUEUE, BLUR_VTABLE, FILTER_MASK, ALLOC_IMAGE, GET_FRAME, DRAW,
-  DEVICE_VTABLE, DRAW_IMAGE, SURFACE_VTABLE, SNAPSHOT, ENQUEUE_LAYER, FILTER_BOUNDS, CLIP_BOUNDS, BITMAP_VTABLE, COUNT
+  DEVICE_VTABLE, DRAW_IMAGE, SURFACE_VTABLE, SNAPSHOT, ENQUEUE_LAYER, FILTER_BOUNDS, CLIP_BOUNDS, BITMAP_VTABLE, FILTER_PATH, FREE_IMAGE, COUNT
 };
 
 // ---- The layer queue. CanvasContext queues each hardware layer whose content changed, and the pipeline draws the queued
@@ -102,6 +104,8 @@ typedef struct {
   Rect bounds;  // from the source mask's top left corner
   uint32_t row_bytes;
   int32_t margin[2];
+  uint8_t *source;  // the coverage it is the blur of, row after row, when a path was drawn; else null
+  int32_t at[2], whole[2];  // where that is in the mask of the whole path, and how large that one is
 } Blurred;
 
 enum { ENTRIES = 128 };
@@ -113,7 +117,7 @@ static uint8_t *(*alloc_image)(size_t size, int zeroed);
 static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;  // HWUI's render thread, and any thread with a bitmap Canvas
 static Blurred blurred[ENTRIES];
 static size_t stored;
-static uint64_t hits, misses;
+static uint64_t hits, misses, part_hits, part_blurs;
 
 static uint64_t mix(uint64_t a, uint64_t b) {
   __uint128_t product = (__uint128_t)a * b;
@@ -147,7 +151,9 @@ static void hash_coverage(const Mask *mask, int32_t width, int32_t height, uint6
 
 static void drop(Blurred *entry) {
   if (entry->image) stored -= entry->size;
+  if (entry->source) stored -= (size_t)entry->key.width * (size_t)entry->key.height;
   free(entry->image);
+  free(entry->source);
   memset(entry, 0, sizeof *entry);
 }
 
@@ -173,22 +179,172 @@ static void make_room(size_t size, uint64_t now, const Blurred *keep) {
   }
 }
 
+// A path that the clip cuts. SkMaskFilterBase::filterPath, which draws a path with a mask filter, asks the filter how far
+// it reaches (with a mask that has the whole path's bounds and no image), rasterizes the path where the clip grown by that
+// has it, has that part blurred and draws the blur inside the clip. A shadow that scrolls over the edge of the window, or
+// under a layer drawn in part, so has another part blurred in every frame. Inside the clip that blur is the blur of the
+// whole mask: a pixel of it depends on the coverage within the reach, which the part has, and beyond the whole there is
+// none. So a part takes its blur from a kept source that has it, at the place it has in the whole.
+//
+// Skia rasterizes a path that the clip cuts a little differently (some tens of pixels at the round corners, by up to a
+// quarter of full coverage, on one app), so the coverage is compared, and the blur is computed anew, by Skia, around the
+// places that differ: of the coverage within twice the reach of such a place, which is right within the reach of it, and
+// no pixel further away depends on it. A part that differs in too many places is blurred as before.
+//
+// Only that caller's masks are taken so, since only there is nothing drawn of the blur's rim, which is not the whole's;
+// and only with the reach that Skia grows the clip by, 128 px at most.
+enum { FILTER_PATH_SIZE = 636, MAX_REACH = 128, MAX_WHOLE = 1 << 20, BOXES = 8, CELL = 16 };  // the function's size in the build that LIBRARY is
+static uintptr_t filter_path;
+static void (*free_image)(void *image);
+static _Thread_local struct {
+  const void *filter;
+  Rect whole;
+} asked;  // the last mask without an image, on this thread
+
+static int32_t least(int32_t a, int32_t b) { return a < b ? a : b; }
+static int32_t most(int32_t a, int32_t b) { return a > b ? a : b; }
+
+// Where the coverage of `src` is not that of the entry's source `left`, `top` into it: up to BOXES rectangles, places near
+// each other in one. -1 when blurring around them would be more than a third of blurring it all.
+static int differing(const Key *key, const Mask *src, const Blurred *e, int32_t left, int32_t top, Rect *boxes) {
+  int32_t mx = e->margin[0], my = e->margin[1];
+  int64_t limit = ((int64_t)key->width + 2 * mx) * (key->height + 2 * my) / 3;
+  int count = 0;
+  for (int32_t y = 0; y < key->height; y++) {
+    const uint8_t *a = src->image + (size_t)y * src->row_bytes, *b = e->source + (size_t)(top + y) * (size_t)e->key.width + left;
+    if (!memcmp(a, b, (size_t)key->width)) continue;
+    for (int32_t x = 0; x < key->width; x += CELL) {
+      int32_t end = least(x + CELL, key->width);
+      if (!memcmp(a + x, b + x, (size_t)(end - x))) continue;
+      int i = 0;
+      while (i < count && (x > boxes[i].right + 2 * mx || end < boxes[i].left - 2 * mx || y > boxes[i].bottom + 2 * my)) i++;
+      if (i == BOXES) return -1;
+      if (i == count) boxes[count++] = (Rect){x, y, end, y + 1};
+      boxes[i] = (Rect){least(boxes[i].left, x), boxes[i].top, most(boxes[i].right, end), y + 1};
+      int64_t area = 0;
+      for (int n = 0; n < count; n++) {
+        area += (int64_t)(least(boxes[n].right + 2 * mx, key->width) - most(boxes[n].left - 2 * mx, 0))
+            * (least(boxes[n].bottom + 2 * my, key->height) - most(boxes[n].top - 2 * my, 0));
+      }
+      if (area > limit) return -1;
+    }
+  }
+  return count;
+}
+
+// The entry whose source has `src`, which is `at` in a whole mask of size `whole`, with the fewest places that differ.
+static Blurred *find_source(const Key *key, const Mask *src, const int32_t *at, const int32_t *whole, int32_t *x, int32_t *y,
+                            Rect *boxes, int *count) {
+  Blurred *best = NULL;
+  for (int i = 0; i < ENTRIES && (!best || *count); i++) {
+    Blurred *e = &blurred[i];
+    if (!e->used || !e->image || !e->source || e->whole[0] != whole[0] || e->whole[1] != whole[1]
+        || memcmp(e->key.filter, key->filter, sizeof key->filter) || memcmp(e->key.matrix, key->matrix, sizeof key->matrix)) continue;
+    int32_t left = at[0] - e->at[0], top = at[1] - e->at[1], mx = e->margin[0], my = e->margin[1];
+    if (left < 0 || top < 0 || left + key->width > e->key.width || top + key->height > e->key.height) continue;
+    // The blur is the source with the reach on each side, as SkBlurMask::BoxBlur makes it for the normal style.
+    if (mx < 0 || my < 0 || mx > MAX_REACH || my > MAX_REACH || e->bounds.left != -mx || e->bounds.top != -my
+        || e->bounds.right != e->key.width + mx || e->bounds.bottom != e->key.height + my
+        || e->row_bytes != (uint32_t)(e->key.width + 2 * mx)) continue;
+    Rect found[BOXES];
+    int n = differing(key, src, e, left, top, found);
+    if (n < 0 || (best && n >= *count)) continue;
+    best = e;
+    *x = left;
+    *y = top;
+    *count = n;
+    memcpy(boxes, found, sizeof found);
+  }
+  return best;
+}
+
+// Skia's blur around each box, into `image`: the blur of `src` with `mx`, `my` on each side and `row` bytes a row.
+static bool blur_boxes(const void *filter, const Mask *src, const float *matrix, const Key *key, const Rect *boxes, int count,
+                       int32_t mx, int32_t my, uint8_t *image, uint32_t row) {
+  for (int i = 0; i < count; i++) {
+    Rect b = boxes[i];
+    Rect from = {most(b.left - 2 * mx, 0), most(b.top - 2 * my, 0), least(b.right + 2 * mx, key->width), least(b.bottom + 2 * my, key->height)};
+    Mask part = {src->image + (size_t)from.top * src->row_bytes + from.left,
+                 {src->bounds.left + from.left, src->bounds.top + from.top, src->bounds.left + from.right, src->bounds.top + from.bottom},
+                 src->row_bytes, A8};
+    Mask blur;
+    memset(&blur, 0, sizeof blur);
+    if (!filter_mask(filter, &blur, &part, matrix, NULL)) return false;
+    bool ok = blur.image && blur.format == A8 && blur.bounds.left == part.bounds.left - mx && blur.bounds.top == part.bounds.top - my
+        && blur.bounds.right == part.bounds.right + mx && blur.bounds.bottom == part.bounds.bottom + my;
+    // What is within the reach of the box, of the blur and the image alike; the blur starts the reach before `from`.
+    int32_t left = b.left - mx, right = least(b.right + mx, key->width + mx), bottom = least(b.bottom + my, key->height + my);
+    for (int32_t y = b.top - my; ok && y < bottom; y++) {
+      memcpy(image + (size_t)(y + my) * row + (size_t)(left + mx),
+             blur.image + (size_t)(y - from.top + my) * blur.row_bytes + (size_t)(left - from.left + mx), (size_t)(right - left));
+    }
+    free_image(blur.image);
+    if (!ok) return false;
+  }
+  return true;
+}
+
 static bool filter_mask_once(const void *filter, Mask *dst, const Mask *src, const float *matrix, int32_t *margin) {
+  uintptr_t from = (uintptr_t)__builtin_return_address(0);
   int64_t width = (int64_t)src->bounds.right - src->bounds.left, height = (int64_t)src->bounds.bottom - src->bounds.top;
   if (!src->image || src->format != A8 || width <= 0 || height <= 0 || width > src->row_bytes
       || (size_t)(width * height) > LIMIT
       || matrix[6] != 0 || matrix[7] != 0 || matrix[8] != 1) {  // with perspective the blur depends on where the mask is
+    if (!src->image && margin) {
+      asked.filter = filter;
+      asked.whole = src->bounds;
+    }
     return filter_mask(filter, dst, src, matrix, margin);
   }
   Key key;
   memset(&key, 0, sizeof key);
-  hash_coverage(src, (int32_t)width, (int32_t)height, key.hash);
   memcpy(key.filter, (const char *)filter + 12, 9);  // after the vtable and the reference count
   const int parts[4] = {0, 1, 3, 4};
   for (int i = 0; i < 4; i++) key.matrix[i] = matrix[parts[i]];
   key.width = (int32_t)width;
   key.height = (int32_t)height;
   uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+  // A path's mask: all of the one asked about just before, or the part of it that the clip has.
+  int64_t all[2] = {(int64_t)asked.whole.right - asked.whole.left, (int64_t)asked.whole.bottom - asked.whole.top};
+  bool path = filter_path && free_image && from - filter_path < FILTER_PATH_SIZE && !margin && asked.filter == filter
+      && asked.whole.left <= src->bounds.left && asked.whole.top <= src->bounds.top && asked.whole.right >= src->bounds.right
+      && asked.whole.bottom >= src->bounds.bottom && all[0] <= MAX_WHOLE && all[1] <= MAX_WHOLE;
+  const int32_t at[2] = {path ? src->bounds.left - asked.whole.left : 0, path ? src->bounds.top - asked.whole.top : 0};
+  const int32_t whole[2] = {path ? (int32_t)all[0] : 0, path ? (int32_t)all[1] : 0};
+  asked.filter = NULL;
+
+  if (path) {
+    os_unfair_lock_lock(&lock);
+    int32_t x, y;
+    Rect boxes[BOXES];
+    int count = 0;
+    Blurred *source = find_source(&key, src, at, whole, &x, &y, boxes, &count);
+    uint32_t row = source ? (uint32_t)(key.width + 2 * source->margin[0]) : 0;
+    int32_t rows = source ? key.height + 2 * source->margin[1] : 0;
+    uint8_t *image = source ? alloc_image((size_t)row * (size_t)rows, 0) : NULL;
+    if (image) {
+      for (int32_t r = 0; r < rows; r++) memcpy(image + (size_t)r * row, source->image + (size_t)(y + r) * source->row_bytes + x, row);
+      if (!blur_boxes(filter, src, matrix, &key, boxes, count, source->margin[0], source->margin[1], image, row)) {
+        free_image(image);
+        image = NULL;
+      }
+    }
+    if (image) {
+      dst->image = image;
+      dst->bounds = (Rect){src->bounds.left - source->margin[0], src->bounds.top - source->margin[1],
+                           src->bounds.right + source->margin[0], src->bounds.bottom + source->margin[1]};
+      dst->row_bytes = row;
+      dst->format = A8;
+      source->used = now;
+      hits++;
+      if (key.width != source->key.width || key.height != source->key.height) part_hits++;
+      if (count) part_blurs++;
+      os_unfair_lock_unlock(&lock);
+      return true;
+    }
+    os_unfair_lock_unlock(&lock);
+  }
+  hash_coverage(src, (int32_t)width, (int32_t)height, key.hash);
 
   os_unfair_lock_lock(&lock);
   Blurred *entry = find_blurred(&key);
@@ -226,9 +382,18 @@ static bool filter_mask_once(const void *filter, Mask *dst, const Mask *src, con
     entry->key = key;
     entry->used = now;
   } else if (seen && !entry->image && size <= LIMIT) {
-    make_room(size, now, entry);
+    size_t area = (size_t)(width * height);
+    make_room(size + (path ? area : 0), now, entry);
     uint8_t *image = malloc(size);
     if (image) {
+      uint8_t *source = path ? malloc(area) : NULL;
+      if (source) {
+        for (int32_t r = 0; r < key.height; r++) memcpy(source + (size_t)r * (size_t)width, src->image + (size_t)r * src->row_bytes, (size_t)width);
+        entry->source = source;
+        memcpy(entry->at, at, sizeof at);
+        memcpy(entry->whole, whole, sizeof whole);
+        stored += area;
+      }
       memcpy(image, dst->image, size);
       entry->image = image;
       entry->size = size;
@@ -783,6 +948,8 @@ static jint install(void) {
   if (clear_queue && replace(found[PIPELINE_VTABLE], found[RENDER_LAYERS], render_then_clear)) done |= 1;
   filter_mask = (bool (*)(const void *, Mask *, const Mask *, const float *, int32_t *))found[FILTER_MASK];
   alloc_image = (uint8_t *(*)(size_t, int))found[ALLOC_IMAGE];
+  filter_path = found[FILTER_PATH];
+  *(uintptr_t *)&free_image = found[FREE_IMAGE];
   if (alloc_image && replace(found[BLUR_VTABLE], found[FILTER_MASK], filter_mask_once)) done |= 2;
   *(uintptr_t *)&get_frame = found[GET_FRAME];
   *(uintptr_t *)&draw = found[DRAW];
@@ -805,10 +972,10 @@ JNIEXPORT jint JNICALL Java_dev_apksim_HwuiPatch_nativeInstall(JNIEnv *env, jcla
 // Blurs answered from the kept masks, blurs computed, and the kept masks' bytes.
 JNIEXPORT jlongArray JNICALL Java_dev_apksim_HwuiPatch_nativeBlurs(JNIEnv *env, jclass cls) {
   os_unfair_lock_lock(&lock);
-  jlong values[3] = {(jlong)hits, (jlong)misses, (jlong)stored};
+  jlong values[5] = {(jlong)hits, (jlong)misses, (jlong)stored, (jlong)part_hits, (jlong)part_blurs};
   os_unfair_lock_unlock(&lock);
-  jlongArray out = (*env)->NewLongArray(env, 3);
-  if (out) (*env)->SetLongArrayRegion(env, out, 0, 3, values);
+  jlongArray out = (*env)->NewLongArray(env, 5);
+  if (out) (*env)->SetLongArrayRegion(env, out, 0, 5, values);
   return out;
 }
 

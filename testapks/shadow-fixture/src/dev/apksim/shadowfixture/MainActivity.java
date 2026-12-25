@@ -20,7 +20,8 @@ import android.widget.FrameLayout;
 /**
  * Twelve cards that never change, and a dot that moves for ever above them. shadowfixture://show?shadow=S&layer=true shows
  * them with a shadow S of none, elevation, roundrect (Canvas.drawRoundRect with a BlurMaskFilter) or path (Canvas.drawPath
- * with one), and in a hardware layer.
+ * with one), and in a hardware layer. With cut=N the cards are moved so that the window shows N px of the last row and of
+ * the right column: the clip cuts their shadows.
  */
 public class MainActivity extends Activity {
   @Override
@@ -51,6 +52,12 @@ public class MainActivity extends Activity {
       at.leftMargin = (int) (20 * dp) + (i % 2) * (at.width + (int) (20 * dp));
       at.topMargin = (int) (120 * dp) + (i / 2) * (int) (112 * dp);
       cards.addView(card, at);
+    }
+    String cut = link == null ? null : link.getQueryParameter("cut");
+    if (cut != null) {  // by whole pixels: the shadows are the same ones, at another place
+      int shown = Integer.parseInt(cut);
+      cards.setTranslationX((width - (int) (60 * dp)) / 2 + (int) (20 * dp) - shown);
+      cards.setTranslationY(getResources().getDisplayMetrics().heightPixels - (int) (120 * dp) - 5 * (int) (112 * dp) - shown);
     }
     if (layer) cards.setLayerType(View.LAYER_TYPE_HARDWARE, null);
     root.addView(cards, new FrameLayout.LayoutParams(-1, -1));

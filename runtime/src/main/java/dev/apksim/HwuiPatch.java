@@ -47,7 +47,7 @@ public final class HwuiPatch {
   static synchronized String report() {
     if (!loaded) return "";
     long[] n = nativeBlurs();
-    String blurs = " | blurred masks: " + n[0] + " kept, " + n[1] + " computed, " + n[2] / 1024 + " KB";
+    String blurs = " | blurred masks: " + n[0] + " kept, " + n[1] + " computed, " + n[2] / 1024 + " KB, cut from a whole one: " + n[3] + " (" + n[4] + " blurred in places)";
     try {
       long[] parts = nativeParts();
       return blurs + " | frames of a picture alone: " + nativePictureFrames()

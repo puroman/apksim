@@ -48,7 +48,8 @@ public final class HwuiPatch {
     if (!loaded) return "";
     long[] n = nativeBlurs();
     long[] parts = nativeParts();
-    return " | blurred masks: " + n[0] + " kept, " + n[1] + " computed, " + n[2] / 1024 + " KB | frames of a picture alone: " + nativePictureFrames()
+    return " | blurred masks: " + n[0] + " kept, " + n[1] + " computed, " + n[2] / 1024 + " KB, cut from a whole one: " + n[3] + " (" + n[4] + " blurred in places)"
+        + " | frames of a picture alone: " + nativePictureFrames()
         + " | layers drawn in part: " + parts[0] + (wholeLayers ? " (off)" : "") + ", in part now: " + parts[1]
         + ", made whole in motion: " + parts[2] + ", frames drawn again: " + parts[3];
   }

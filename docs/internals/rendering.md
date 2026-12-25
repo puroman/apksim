@@ -107,7 +107,15 @@ vtables, each found by the function it points to. `-Dapksim.hwui=stock` leaves t
   without its translation, so the replacement for `SkBlurMaskFilterImpl::filterMask` keeps its result by those (128 bits of
   hash for the coverage) and answers with a copy. A mask is stored the second time it is seen, so a shadow that changes in
   each frame costs no memory; at most 16 MB and 128 masks are kept, and one that no frame asked for in 2 s goes when another
-  is stored. `shaders` ends with the counts (`blurred masks: 2258 kept, 0 computed, 1034 KB`).
+  is stored. A path that the clip cuts is rasterized only where the clip, grown by the blur's reach, has it, so a shadow
+  that scrolls over the edge of the window, or under a layer drawn in part, was another mask in every frame. Inside the
+  clip its blur is that of the whole mask, so the part takes it from a kept mask that has its coverage, at the place it
+  has in the whole (the filter is asked about the whole path's bounds just before). Skia rasterizes a path that the clip
+  cuts a little differently at round corners; around the pixels that differ the blur is computed anew, of the coverage
+  within twice the reach, and a part that differs in more places than a third of it is blurred as before. Only masks
+  that `SkMaskFilterBase::filterPath` asks for are taken so, with a reach of 128 px at most, which is how far Skia grows
+  the clip. The coverage a mask was made from is kept with it for that. `shaders` ends with the counts
+  (`blurred masks: 2258 kept, 0 computed, 1034 KB, cut from a whole one: 310 (120 blurred in places)`).
 - **All but a TextureView's new picture** (an animation in OpenGL, a small video). The view records a bitmap of its own
   (`PictureFrames`), and the next picture is copied into it between two frames, so HWUI sees no change and the frame
   repaints only where the last whole frame showed the bitmap. `HwRenderer` marks such a frame by recording a node of one
@@ -138,7 +146,7 @@ The root of a window is recorded again only when it was invalidated (`HwRenderer
 it was in every frame, which damaged the whole window.
 
 `scripts/shadow-check.py` (testapks/shadow-fixture) compares both with stock HWUI: the same pixels, no blur computed on a
-still screen, no layer drawn again. `scripts/picture-check.py` (testapks/picture-fixture) takes 112 steps with stock HWUI
+still screen nor for a shadow that the window cuts, no layer drawn again. `scripts/picture-check.py` (testapks/picture-fixture) takes 112 steps with stock HWUI
 and without (scrolling, blurs, layers, effects, windows, the keyboard, dark mode, rotation): the same pixels after each,
 the picture repainted alone where it may be, layers drawn in part, and one that each frame draws in part made whole. The fields the blur reads (the filter's sigma, style and matrix flag at 12, 16 and 20,
 `SkMask`'s) were read in the shipped library's `filterMask`, so only that build is patched, known by its `LC_UUID`. With

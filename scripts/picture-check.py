@@ -28,6 +28,7 @@ STEPS = [
     ("tick&n=3", None), ("tick", True), ("tick&n=5", True), ("tick-label", False), ("tick", True),
     ("scroll", None), ("tick", True), ("scroll&n=4", None), ("tick&n=2", True), ("top", None), ("tick", True),
     ("scroll&n=40", None), ("tick&n=2", None), ("top", None), ("tick", True),  # out of sight and back
+    ("row&n=900", None), ("tick&n=2", None),  # some seconds of frames that each draw a part of the header's layer
     # The blur view's own place changes after pictures its layer misses, and over the picture, and beside it.
     ("header-over", None), ("tick&n=2", False), ("header-back", None), (f"tick&n={AGAIN}", None), ("tick&n=2", True),
     ("tick-label", False), ("header-over", None), ("header-back", None), (f"tick&n={AGAIN}", None), ("tick&n=2", True),
@@ -149,6 +150,11 @@ with concurrent.futures.ThreadPoolExecutor(2) as both:
         if not unseen and "--stock" not in sys.argv and not (parts and int(parts[1])):
             failed += 1
             print("FAIL no layer was drawn in part", flush=True)
+        # One that every frame draws in part again is drawn whole now and then all the same ("row").
+        limits = re.search(r"made whole in motion: (\d+)", ours.ask("shaders"))
+        if not unseen and "--stock" not in sys.argv and not (limits and int(limits[1])):
+            failed += 1
+            print("FAIL a layer that each frame drew in part was never drawn whole", flush=True)
     finally:
         stock.quit()
         ours.quit()

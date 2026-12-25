@@ -356,9 +356,13 @@ typedef struct {
   int whole;  // whole frames it is still drawn whole in
   bool known;
   uint64_t cut;  // when what it shows was last drawn with less than its damage for a clip; 0: not since it was whole
+  uint64_t since;  // and when first since it was whole
 } Part;
 enum { PARTS = 16, WHOLE_FRAMES = 30, RENDERED = 76 };
 static const uint64_t REST = 100 * 1000000ull;  // a cut layer left alone this long is drawn whole
+// So is one that frames keep cutting (something moves on under it) once it was not whole for this long, each layer a
+// few frames after the one before it: a page that scrolls on for seconds draws one more layer whole now and then.
+static const uint64_t LONGEST = 5000 * 1000000ull, APART = 48 * 1000000ull;
 
 static const IntRect ALL = {-(1 << 28), -(1 << 28), 1 << 28, 1 << 28};
 static const FloatRect ALL_OF_IT = {0, 0, 1 << 28, 1 << 28};  // the queue cuts it to the layer
@@ -368,7 +372,8 @@ static _Atomic(pthread_t) drawing;  // HWUI's render thread while it draws a fra
 static bool whole_frame;  // of the screen
 static bool again;  // the frame is being drawn again
 static _Atomic bool parts_off;
-static _Atomic uint64_t cut_first;  // the least `cut` of the cut layers; 0 with none
+static _Atomic uint64_t cut_first;  // since when the cut layer that rests longest does (rests_from); 0 with none
+static _Atomic uint64_t cut_now, part_limits;  // layers that are cut, and those made whole after LONGEST
 static _Atomic bool settle;  // the next whole frame of the screen draws whole the cut layers that rest
 static _Atomic uint64_t part_layers, part_agains;
 
@@ -392,6 +397,12 @@ static const void *layer_surface(const char *node) {
   return layer ? *layer : NULL;
 }
 static bool stretched(const char *node) { return *(const float *)(node + 0x138) != 0 || *(const float *)(node + 0x13c) != 0; }
+
+// Since when a cut layer counts as left alone: its last cut, or REST before it was cut for LONGEST.
+static uint64_t rests_from(const Part *p) {
+  uint64_t limit = p->since + LONGEST - REST + (uint64_t)(p - parts) * APART;
+  return p->cut < limit ? p->cut : limit;
+}
 
 // A frame starts. Layers that are gone give their places back.
 static void parts_begin(void) {
@@ -426,7 +437,8 @@ static void draw_parts(void *layers) {
   if (settle) {
     settle = false;
     for (Part *p = parts; p != parts + PARTS; p++) {
-      if (!p->node || !p->cut || (now - p->cut < REST && !parts_off)) continue;
+      if (!p->node || !p->cut || (now - rests_from(p) < REST && !parts_off)) continue;
+      if (now - p->cut < REST) part_limits++;
       enqueue_layer(queue, p->node, ALL_OF_IT);
       p->valid = ALL;
       p->cut = 0;
@@ -460,9 +472,12 @@ static void draw_parts(void *layers) {
     if (!memcmp(&part, &damage, sizeof part)) continue;
     // A shape that the clip cuts gets edges a touch off those of the whole shape (Skia clips them before it rounds them),
     // so what is drawn here may differ by a level in a few pixels until the layer is drawn whole (see `settle`).
-    if (!none(part)) p->cut = now;
+    if (!none(part)) {
+      if (!p->cut) p->since = now;
+      p->cut = now;
+    }
     // Not nothing: renderLayerImpl returns false for a layer with no damage in its bounds, which ends the pass.
-    else part = (IntRect){damage.left, damage.top, damage.left + 1, damage.top + 1};
+    if (none(part)) part = (IntRect){damage.left, damage.top, damage.left + 1, damage.top + 1};
     e->damage = (FloatRect){part.left, part.top, part.right, part.bottom};
     p->valid = both(p->valid, p->need);
     part_layers++;
@@ -500,7 +515,7 @@ static void part_drawn(const char *device, const char *image, const float *m, co
 // them all that the frame had queued, for the frame to be drawn again.
 static bool parts_end(void *layers) {
   bool more = false;
-  uint64_t first = 0;
+  uint64_t first = 0, cut = 0;
   for (Part *p = parts; p != parts + PARTS; p++) {
     if (!p->node) continue;
     if (stretched(p->node)) p->seen = ALL;  // drawn by a shader, which no device tells from another
@@ -516,9 +531,12 @@ static bool parts_end(void *layers) {
       p->known = true;
     }
     p->seen = (IntRect){0};
-    if (p->cut && (!first || p->cut < first)) first = p->cut;
+    if (!p->cut) continue;
+    cut++;
+    if (!first || rests_from(p) < first) first = rests_from(p);
   }
   cut_first = first;
+  cut_now = cut;
   if (more) {
     for (Entry *e = queued.begin; e != queued.end; e++) enqueue_layer(layers, e->node, e->damage);
     part_agains++;
@@ -850,16 +868,17 @@ JNIEXPORT void JNICALL Java_dev_apksim_HwuiPatch_nativeRepaint(JNIEnv *env, jcla
   picture_frame = left < right;
 }
 
-// Layers drawn in part and frames drawn again for a layer, since the start.
+// Layers drawn in part, those that are so now, those made whole while frames went on cutting them, and frames drawn again
+// for a layer; all but the second since the start.
 JNIEXPORT jlongArray JNICALL Java_dev_apksim_HwuiPatch_nativeParts(JNIEnv *env, jclass cls) {
-  jlong values[2] = {(jlong)part_layers, (jlong)part_agains};
-  jlongArray out = (*env)->NewLongArray(env, 2);
-  if (out) (*env)->SetLongArrayRegion(env, out, 0, 2, values);
+  jlong values[4] = {(jlong)part_layers, (jlong)cut_now, (jlong)part_limits, (jlong)part_agains};
+  jlongArray out = (*env)->NewLongArray(env, 4);
+  if (out) (*env)->SetLongArrayRegion(env, out, 0, 4, values);
   return out;
 }
 
-// Since when a layer drawn in part where it shows has been left like that, of those the longest (0 with none), and the
-// milliseconds since.
+// Since when a layer drawn in part where it shows counts as left like that (rests_from), of those the longest (0 with
+// none), and the milliseconds since.
 JNIEXPORT jlongArray JNICALL Java_dev_apksim_HwuiPatch_nativePartRest(JNIEnv *env, jclass cls) {
   uint64_t since = cut_first;
   jlong values[2] = {(jlong)since, since ? (jlong)((clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - since) / 1000000) : 0};
@@ -868,7 +887,7 @@ JNIEXPORT jlongArray JNICALL Java_dev_apksim_HwuiPatch_nativePartRest(JNIEnv *en
   return out;
 }
 
-// The next whole frame draws whole the layers left like that for REST.
+// The next whole frame draws whole the layers that count as left like that for REST.
 JNIEXPORT void JNICALL Java_dev_apksim_HwuiPatch_nativeSettle(JNIEnv *env, jclass cls) { settle = true; }
 
 // From now on every layer is drawn whole, those drawn in part by now in the next whole frame.

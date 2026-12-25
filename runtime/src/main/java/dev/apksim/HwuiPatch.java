@@ -49,14 +49,16 @@ public final class HwuiPatch {
     long[] n = nativeBlurs();
     long[] parts = nativeParts();
     return " | blurred masks: " + n[0] + " kept, " + n[1] + " computed, " + n[2] / 1024 + " KB | frames of a picture alone: " + nativePictureFrames()
-        + " | layers drawn in part: " + parts[0] + (wholeLayers ? " (off)" : "") + ", frames drawn again: " + parts[1];
+        + " | layers drawn in part: " + parts[0] + (wholeLayers ? " (off)" : "") + ", in part now: " + parts[1]
+        + ", made whole in motion: " + parts[2] + ", frames drawn again: " + parts[3];
   }
 
   /**
    * After a frame is drawn, on the raster thread. A layer drawn in part may differ by a level in a few pixels from the
    * same layer drawn whole (Skia rounds the edges of a shape that the clip cuts differently), which is not seen while
    * the page moves. So that the screen at rest is the one a whole frame draws, {@link #wholeWanted} asks for one more
-   * frame once no frame has drawn a layer in part for REST_MS.
+   * frame once no frame has drawn a layer in part for REST_MS. A layer that frames go on drawing in part (something
+   * moves on under it) counts as left alone after 5 s (hwuipatch.c LONGEST), so that none stays in part for good.
    */
   static void drawn(android.os.Handler main) {
     if (!loaded || nativePartRest()[0] == 0 || !resting.compareAndSet(false, true)) return;

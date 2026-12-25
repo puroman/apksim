@@ -98,7 +98,7 @@ public final class PictureFrames {
    */
   static void unread(TextureView view) {
     Kept k = KEPT.get(view);
-    if (k == null || k.bitmap == null) {
+    if (k == null || k.bitmap == null || !view.isShown()) {  // not shown: as in arrived
       view.invalidate();
       return;
     }

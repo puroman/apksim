@@ -3221,6 +3221,7 @@ public class Host {
    * A window its traversal recorded ({@link #recordIfRunning}) still needs the frame that shows it, dirty or not.
    */
   private boolean needsFrame(List<View> roots) {
+    if (HwuiPatch.wholeWanted() && !deferRaster()) return true;
     int n = 0;
     for (View r : roots) {
       if (!HwRenderer.drawn(r)) continue;

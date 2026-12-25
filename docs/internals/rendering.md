@@ -119,14 +119,27 @@ vtables, each found by the function it points to. `-Dapksim.hwui=stock` leaves t
   has a transform, always: the GPU may scale it, into a copy (GpuBitmaps). `shaders` ends with
   `frames of a picture alone: N`. An antialiased edge of something over the picture that crosses its border can differ from
   a whole redraw by rounding (up to 10 of 255 in about 70 pixels, seen on one screen), as Skia cuts the shape at the clip.
+- **All but the part of a layer that the screen shows.** A view that blurs what is behind it (a `RenderEffect` on a node
+  that draws the page again, as blur libraries do from Android 12 on) has the whole page in a layer the size of the window
+  and shows the part behind itself. A page that scrolls damages all of each such layer, so with six of them the page was
+  drawn seven times a frame. What a frame takes from a layer is noted when the layer's picture is drawn on the screen: where
+  it goes, cut by the clip, and what the layer's filter reads for that (the filter's own bounds). The next whole frame draws
+  that part of the layer's damage and no more. A frame that takes more than is up to date (the view moved, the layer went
+  into another layer, another renderer drew it) is drawn again with the layer whole, which then stays whole for 30 frames.
+  A layer with a stretch is drawn whole, and so is every layer once a node got an effect that may read any part of its
+  layer: a blur with `TileMode.REPEAT`, an effect that is neither a blur nor a chain of blurs, a backdrop effect. A shape
+  that the clip cuts can differ from the whole shape by rounding, as above (one level of 255 in up to 23 pixels of a
+  frame, seen on one app), so a layer drawn in part is drawn whole once no frame has done that for 100 ms, in a frame asked
+  for when none comes: the screen at rest is the one a whole redraw gives. `shaders` ends with
+  `layers drawn in part: N, frames drawn again: N`.
 
 The root of a window is recorded again only when it was invalidated (`HwRenderer.displayList`), as `ThreadedRenderer` does;
 it was in every frame, which damaged the whole window.
 
 `scripts/shadow-check.py` (testapks/shadow-fixture) compares both with stock HWUI: the same pixels, no blur computed on a
 still screen, no layer drawn again. `scripts/picture-check.py` (testapks/picture-fixture) takes 110 steps with stock HWUI
-and without (scrolling, blurs, layers, effects, windows, the keyboard, dark mode, rotation): the same pixels after each, and
-the picture repainted alone where it may be. The fields the blur reads (the filter's sigma, style and matrix flag at 12, 16 and 20,
+and without (scrolling, blurs, layers, effects, windows, the keyboard, dark mode, rotation): the same pixels after each,
+the picture repainted alone where it may be, and layers drawn in part. The fields the blur reads (the filter's sigma, style and matrix flag at 12, 16 and 20,
 `SkMask`'s) were read in the shipped library's `filterMask`, so only that build is patched, known by its `LC_UUID`. With
 another, HWUI stays as shipped and a line says `HWUI is not patched as expected`; `scripts/hwui-patch-check.py` (a quick
 check) fails when Robolectric brings one. More than 128 different path shadows on one screen push each other out, and

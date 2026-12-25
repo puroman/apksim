@@ -16,6 +16,12 @@ public final class HwuiPatch {
   private static final int ALL = 7;
   private static boolean done;
   private static boolean loaded;
+  private static boolean wholeLayers;
+  // Layers drawn in part while the page under them moved are drawn whole once they rest this long.
+  private static final long REST_MS = 100;
+  private static final java.util.concurrent.atomic.AtomicBoolean resting = new java.util.concurrent.atomic.AtomicBoolean();
+  private static volatile boolean wholeWanted;
+  private static long asked;  // which rest a frame was last asked for: one that did not draw the layers whole is not asked again
   private static volatile boolean pictures;
 
   private HwuiPatch() {}
@@ -30,6 +36,7 @@ public final class HwuiPatch {
       loaded = true;
       int got = nativeInstall();
       pictures = (got & 4) != 0;
+      if (wholeLayers) nativeWholeLayers();
       if (got != ALL) System.err.println("[apksim] HWUI is not patched as expected (" + got + " of " + ALL + "): slower, not wrong");
     } catch (UnsatisfiedLinkError e) {
       // a runtime folder built before this: frames are drawn as they were
@@ -40,7 +47,53 @@ public final class HwuiPatch {
   static synchronized String report() {
     if (!loaded) return "";
     long[] n = nativeBlurs();
-    return " | blurred masks: " + n[0] + " kept, " + n[1] + " computed, " + n[2] / 1024 + " KB | frames of a picture alone: " + nativePictureFrames();
+    long[] parts = nativeParts();
+    return " | blurred masks: " + n[0] + " kept, " + n[1] + " computed, " + n[2] / 1024 + " KB | frames of a picture alone: " + nativePictureFrames()
+        + " | layers drawn in part: " + parts[0] + (wholeLayers ? " (off)" : "") + ", frames drawn again: " + parts[1];
+  }
+
+  /**
+   * After a frame is drawn, on the raster thread. A layer drawn in part may differ by a level in a few pixels from the
+   * same layer drawn whole (Skia rounds the edges of a shape that the clip cuts differently), which is not seen while
+   * the page moves. So that the screen at rest is the one a whole frame draws, {@link #wholeWanted} asks for one more
+   * frame once no frame has drawn a layer in part for REST_MS.
+   */
+  static void drawn(android.os.Handler main) {
+    if (!loaded || nativePartRest()[0] == 0 || !resting.compareAndSet(false, true)) return;
+    main.postDelayed(() -> rested(main), REST_MS);
+  }
+
+  private static void rested(android.os.Handler main) {
+    long[] rest = nativePartRest();
+    if (rest[0] != 0 && rest[1] < REST_MS) {
+      main.postDelayed(() -> rested(main), REST_MS - rest[1]);
+      return;
+    }
+    resting.set(false);
+    if (rest[0] == 0 || rest[0] == asked) return;
+    asked = rest[0];
+    nativeSettle();  // the frame's end comes back here if a layer is still drawn in part by then
+    wholeWanted = true;
+  }
+
+  /** Whether a frame is wanted to draw whole the layers that were drawn in part. Until {@link #frame}. */
+  static boolean wholeWanted() {
+    return wholeWanted;
+  }
+
+  /** A frame is about to be drawn. */
+  static void frame() {
+    wholeWanted = false;
+  }
+
+  /**
+   * Every layer is drawn whole from now on: a node got an effect that may read any part of its layer (a blur that repeats
+   * its edges, a shader), so what a frame takes from that layer does not tell what the effect reads.
+   */
+  public static synchronized void wholeLayers() {
+    if (wholeLayers) return;
+    wholeLayers = true;
+    if (loaded) nativeWholeLayers();
   }
 
   /** Whether a frame can repaint only the part of the screen that shows a new picture. */
@@ -107,4 +160,12 @@ public final class HwuiPatch {
   private static native void nativeRepaint(int left, int top, int right, int bottom);
 
   private static native long nativePictureFrames();
+
+  private static native long[] nativeParts();
+
+  private static native long[] nativePartRest();
+
+  private static native void nativeSettle();
+
+  private static native void nativeWholeLayers();
 }

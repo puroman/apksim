@@ -92,7 +92,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 
 Robolectric's HWUI redraws the whole screen for every frame (open-work.md "Partial (damage-rect) redraw"), so what a still
 part of the screen costs is paid as long as anything on it moves. Three costs were an earlier frame's work done again.
-`HwuiPatch` (`native/hwuipatch.c`, `libhwuipatch`, macOS) takes them away by replacing entries of the library's C++
+`HwuiPatch` (`native/hwuipatch.c`, `libhwuipatch`, macOS and x86_64 Linux) takes them away by replacing entries of the library's C++
 vtables, each found by the function it points to. `-Dapksim.hwui=stock` leaves the library as it is.
 
 - **The layer queue.** `CanvasContext` queues each hardware layer whose content changed, and the pipeline draws the queued
@@ -152,12 +152,14 @@ it was in every frame, which damaged the whole window.
 still screen nor for a shadow that the window cuts, no layer drawn again. `scripts/picture-check.py` (testapks/picture-fixture) takes 120 steps with stock HWUI
 and without (scrolling, blurs, layers, effects, windows, the keyboard, dark mode, rotation, a buffer given back when idle): the same pixels after each,
 the picture repainted alone where it may be (a step whose pictures came to a new buffer, as on a busy machine where the screen stood still for seconds between two steps, is taken once more), no frame for the pictures of a view that is not visible, layers drawn in part, and one that each frame draws in part made whole. The fields the blur reads (the filter's sigma, style and matrix flag at 12, 16 and 20,
-`SkMask`'s) were read in the shipped library's `filterMask`, so only that build is patched, known by its `LC_UUID`. With
+`SkMask`'s) were read in the shipped library's `filterMask`, so only that build is patched, known by its `LC_UUID` on macOS. The stripped x86_64
+Linux library is identified by its GNU build ID. `native/linux/hwui.h` also checks all six relocated method pointers
+in the read-only tables before installation. Only those data pages are made writable while updating the entries. With
 another, HWUI stays as shipped and a line says `HWUI is not patched as expected`; `scripts/hwui-patch-check.py` (a quick
 check) fails when Robolectric brings one. More than 128 different path shadows on one screen push each other out, and
 none is kept.
 
-Not done: Linux, whose library has no symbol table to find the names in. What is left of a path's shadow is its rasterizing, a clip
+On Linux arm64 HWUI stays as shipped. What is left of a path's shadow is its rasterizing, a clip
 around the card in some toolkits, and the blend. Elevation shadows are not blurred masks and cost what they did.
 
 ## GPU fallbacks and shader profiles

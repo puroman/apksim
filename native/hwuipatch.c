@@ -2,25 +2,45 @@
 // "What HWUI's CPU pipeline drew again"). Each is a virtual method of the library Robolectric ships, whose entry in the
 // class's vtable is replaced by a function here that calls the original.
 //
-// The library exports none of the names, so they are read from its symbol table, and an entry is found by the function it
-// points to. The layouts below are read from that one build's code, so any other build of it is left as it is: LIBRARY is
+// The library exports none of the names. Use its symbol table on macOS and the offsets in linux/hwui.h on x86_64 Linux.
+// The layouts below come from one build per host. Other builds are left alone. LIBRARY or BUILD_ID identifies
 // the build they were checked against (scripts/hwui-patch-check.py says when Robolectric brings another).
 #include <jni.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__APPLE__) || (defined(__linux__) && defined(__x86_64__))
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #include <mach-o/nlist.h>
 #include <mach/mach.h>
-#include <math.h>
 #include <os/lock.h>
+enum { SURFACE_OFFSET = 0xa0, FILTER_PATH_SIZE = 636 };
+#else
+#define os_unfair_lock pthread_mutex_t
+#define OS_UNFAIR_LOCK_INIT PTHREAD_MUTEX_INITIALIZER
+#define os_unfair_lock_lock pthread_mutex_lock
+#define os_unfair_lock_unlock pthread_mutex_unlock
+enum { SURFACE_OFFSET = 0xb0, FILTER_PATH_SIZE = 768 };
+#endif
+#include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <time.h>
 
+static uint64_t uptime_ns(void) {
+#ifdef __APPLE__
+  return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+#else
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+#endif
+}
+
+#ifdef __APPLE__
 #define PIPELINE "N7android10uirenderer12skiapipeline15SkiaCpuPipeline"
 #define BLUR "20SkBlurMaskFilterImpl"
 static const char *const NAMES[] = {
@@ -45,6 +65,7 @@ static const char *const NAMES[] = {
 };
 // Its LC_UUID, which the linker makes from the contents.
 static const uint8_t LIBRARY[16] = {0x4C, 0x4C, 0x44, 0xAA, 0x55, 0x55, 0x31, 0x44, 0xA1, 0x43, 0x5C, 0x91, 0xFE, 0xA9, 0x0A, 0x43};
+#endif
 enum {
   PIPELINE_VTABLE, RENDER_LAYERS, CLEAR_QUEUE, BLUR_VTABLE, FILTER_MASK, ALLOC_IMAGE, GET_FRAME, DRAW,
   DEVICE_VTABLE, DRAW_IMAGE, SURFACE_VTABLE, SNAPSHOT, ENQUEUE_LAYER, FILTER_BOUNDS, CLIP_BOUNDS, BITMAP_VTABLE, FILTER_PATH, FREE_IMAGE, COUNT
@@ -193,7 +214,7 @@ static void make_room(size_t size, uint64_t now, const Blurred *keep) {
 //
 // Only that caller's masks are taken so, since only there is nothing drawn of the blur's rim, which is not the whole's;
 // and only with the reach that Skia grows the clip by, 128 px at most.
-enum { FILTER_PATH_SIZE = 636, MAX_REACH = 128, MAX_WHOLE = 1 << 20, BOXES = 8, CELL = 16 };  // the function's size in the build that LIBRARY is
+enum { MAX_REACH = 128, MAX_WHOLE = 1 << 20, BOXES = 8, CELL = 16 };
 static uintptr_t filter_path;
 static void (*free_image)(void *image);
 static _Thread_local struct {
@@ -303,7 +324,7 @@ static bool filter_mask_once(const void *filter, Mask *dst, const Mask *src, con
   for (int i = 0; i < 4; i++) key.matrix[i] = matrix[parts[i]];
   key.width = (int32_t)width;
   key.height = (int32_t)height;
-  uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+  uint64_t now = uptime_ns();
   // A path's mask: all of the one asked about just before, or the part of it that the clip has.
   int64_t all[2] = {(int64_t)asked.whole.right - asked.whole.left, (int64_t)asked.whole.bottom - asked.whole.top};
   bool path = filter_path && free_image && from - filter_path < FILTER_PATH_SIZE && !margin && asked.filter == filter
@@ -315,7 +336,7 @@ static bool filter_mask_once(const void *filter, Mask *dst, const Mask *src, con
 
   if (path) {
     os_unfair_lock_lock(&lock);
-    int32_t x, y;
+    int32_t x = 0, y = 0;
     Rect boxes[BOXES];
     int count = 0;
     Blurred *source = find_source(&key, src, at, whole, &x, &y, boxes, &count);
@@ -458,7 +479,11 @@ static DrawResult (*draw)(void *pipeline, const Frame *frame, const FloatRect *c
                           const void *params, void *mutex);
 static void (*draw_image)(void *device, const void *image, const FloatRect *src, const FloatRect *dst, const void *sampling,
                           const void *paint, int constraint);
+#ifdef __APPLE__
 static Snapshot (*snapshot)(void *surface, const int32_t *part);
+#else
+static void *(*snapshot)(void *result, void *surface, const int32_t *part);
+#endif
 static void (*enqueue_layer)(void *queue, void *node, FloatRect damage);
 static IntRect (*filter_bounds)(const void *filter, const IntRect *src, const float *matrix, int direction, const void *input);
 static IntRect (*clip_bounds)(const void *device);
@@ -481,7 +506,7 @@ static _Atomic(pthread_t) frame_thread;  // while it draws a whole frame of the 
 static const void *pixels_at(const void *object, size_t bitmap) { return *(const void *const *)((const char *)object + bitmap + 8); }
 
 static bool is_screen(const void *pipeline) {
-  const void *surface = *(const void *const *)((const char *)pipeline + 0xa0);
+  const void *surface = *(const void *const *)((const char *)pipeline + SURFACE_OFFSET);
   return surface && screen && pixels_at(surface, 0x48) == screen;
 }
 
@@ -598,7 +623,7 @@ static void draw_parts(void *layers) {
     for (Entry *e = queue->begin; e != queue->end; e++) enqueue_layer(&queued, e->node, e->damage);
   }
   if (!whole_frame) return;
-  uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+  uint64_t now = uptime_ns();
   if (settle) {
     settle = false;
     for (Part *p = parts; p != parts + PARTS; p++) {
@@ -746,11 +771,12 @@ static DrawResult draw_changed(void *pipeline, const Frame *frame, const FloatRe
   }
   again = false;
   clear_queue(layers);
-  drawing = NULL;
-  frame_thread = NULL;
+  drawing = 0;
+  frame_thread = 0;
   // The original reports no swap, so CanvasContext takes the surface for a new one, and all of it for damaged, in each frame.
-  // Its flag for that (0x25d) is taken back here; reporting a swap would also have it skip frames that come close together.
-  if (on_screen) ((char *)light)[0x25d - 0x24c] = false;
+  // Reset that flag 17 bytes after LightGeometry starts on both platforms. Reporting a swap would also have it skip
+  // frames that come close together.
+  if (on_screen) ((char *)light)[17] = false;
   return result;
 }
 
@@ -875,10 +901,19 @@ static void draw_image_seen(void *device, const void *image, const FloatRect *sr
 }
 
 // A backdrop blur takes what is drawn so far from its canvas's surface. A tail call, as only the caller has the result's room.
+#ifdef __APPLE__
 static Snapshot snapshot_seen(void *surface, const int32_t *part) {
   if (screen && pixels_at(surface, 0x48) == screen) backdrop = true;
   __attribute__((musttail)) return snapshot(surface, part);
 }
+
+#else
+// SysV x86_64 passes the C++ return buffer as the first argument. Only one pointer fits.
+static void *snapshot_seen(void *result, void *surface, const int32_t *part) {
+  if (screen && pixels_at(surface, 0x48) == screen) backdrop = true;
+  return snapshot(result, surface, part);
+}
+#endif
 
 // A Bitmap's native object starts with its android::Bitmap, an SkPixelRef: width, height, pixels and row bytes.
 typedef struct {
@@ -891,6 +926,7 @@ static const PixelRef *pixel_ref(jlong bitmap) { return bitmap ? *(const PixelRe
 
 // ---- Installing them.
 
+#ifdef __APPLE__
 // The addresses of NAMES in a loaded image; none when it is not LIBRARY.
 static void find_names(const struct mach_header_64 *image, intptr_t slide, uintptr_t *found) {
   const struct symtab_command *symtab = NULL;
@@ -934,14 +970,22 @@ static bool replace(uintptr_t vtable, uintptr_t method, void *replacement) {
   return true;
 }
 
+#else
+#include "linux/hwui.h"
+#endif
+
 static jint install(void) {
   uintptr_t found[COUNT] = {0};
+#ifdef __APPLE__
   for (uint32_t i = 0; i < _dyld_image_count() && !found[PIPELINE_VTABLE]; i++) {
     const char *name = _dyld_get_image_name(i);
     if (name && strstr(name, "libandroid_runtime")) {
       find_names((const void *)_dyld_get_image_header(i), _dyld_get_image_vmaddr_slide(i), found);
     }
   }
+#else
+  if (!dl_iterate_phdr(find_linux, found)) return 0;
+#endif
   jint done = 0;
   render_layers = (void (*)(void *, void *, bool))found[RENDER_LAYERS];
   clear_queue = (void (*)(void *))found[CLEAR_QUEUE];
@@ -949,15 +993,15 @@ static jint install(void) {
   filter_mask = (bool (*)(const void *, Mask *, const Mask *, const float *, int32_t *))found[FILTER_MASK];
   alloc_image = (uint8_t *(*)(size_t, int))found[ALLOC_IMAGE];
   filter_path = found[FILTER_PATH];
-  *(uintptr_t *)&free_image = found[FREE_IMAGE];
+  free_image = (__typeof__(free_image))found[FREE_IMAGE];
   if (alloc_image && replace(found[BLUR_VTABLE], found[FILTER_MASK], filter_mask_once)) done |= 2;
-  *(uintptr_t *)&get_frame = found[GET_FRAME];
-  *(uintptr_t *)&draw = found[DRAW];
-  *(uintptr_t *)&draw_image = found[DRAW_IMAGE];
-  *(uintptr_t *)&snapshot = found[SNAPSHOT];
-  *(uintptr_t *)&enqueue_layer = found[ENQUEUE_LAYER];
-  *(uintptr_t *)&filter_bounds = found[FILTER_BOUNDS];
-  *(uintptr_t *)&clip_bounds = found[CLIP_BOUNDS];
+  get_frame = (__typeof__(get_frame))found[GET_FRAME];
+  draw = (__typeof__(draw))found[DRAW];
+  draw_image = (__typeof__(draw_image))found[DRAW_IMAGE];
+  snapshot = (__typeof__(snapshot))found[SNAPSHOT];
+  enqueue_layer = (__typeof__(enqueue_layer))found[ENQUEUE_LAYER];
+  filter_bounds = (__typeof__(filter_bounds))found[FILTER_BOUNDS];
+  clip_bounds = (__typeof__(clip_bounds))found[CLIP_BOUNDS];
   bitmap_class = (const void *)(found[BITMAP_VTABLE] + 2 * sizeof(void *));  // past the offset to the top and the type
   // In this order: with only some of them in place nothing is repainted in part, as no bitmap is watched then.
   if (enqueue_layer && filter_bounds && clip_bounds && (done & 1) && replace(found[SURFACE_VTABLE], found[SNAPSHOT], snapshot_seen)
@@ -1048,7 +1092,7 @@ JNIEXPORT jlongArray JNICALL Java_dev_apksim_HwuiPatch_nativeParts(JNIEnv *env, 
 // none), and the milliseconds since.
 JNIEXPORT jlongArray JNICALL Java_dev_apksim_HwuiPatch_nativePartRest(JNIEnv *env, jclass cls) {
   uint64_t since = cut_first;
-  jlong values[2] = {(jlong)since, since ? (jlong)((clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - since) / 1000000) : 0};
+  jlong values[2] = {(jlong)since, since ? (jlong)((uptime_ns() - since) / 1000000) : 0};
   jlongArray out = (*env)->NewLongArray(env, 2);
   if (out) (*env)->SetLongArrayRegion(env, out, 0, 2, values);
   return out;

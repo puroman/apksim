@@ -7,7 +7,7 @@ import java.nio.ByteBuffer;
 import org.robolectric.util.ReflectionHelpers;
 
 /**
- * Keeps HWUI's CPU pipeline from doing an earlier frame's work again (macOS; native/hwuipatch.c): a hardware layer is
+ * Keeps HWUI's CPU pipeline from doing an earlier frame's work again (macOS and Linux x86_64; native/hwuipatch.c): a hardware layer is
  * drawn when it changed, not in every frame after that, and the blur of a path's shadow is kept while frames ask for it.
  * A frame in which only a TextureView's picture changed repaints that part of the screen ({@link dev.apksim.video.PictureFrames}).
  * rendering.md "What HWUI's CPU pipeline drew again". {@code -Dapksim.hwui=stock} leaves HWUI as Robolectric ships it.
@@ -34,7 +34,7 @@ public final class HwuiPatch {
   static synchronized void install() {
     if (done) return;
     done = true;
-    if (!HostOs.MAC || "stock".equals(System.getProperty("apksim.hwui"))) return;
+    if ((!HostOs.MAC && !"x86_64".equals(HostOs.apkAbi())) || "stock".equals(System.getProperty("apksim.hwui"))) return;
     try {
       System.load(HostOs.runtimeLib("libhwuipatch").toString());
       loaded = true;

@@ -55,6 +55,8 @@ RUN mkdir -p /opt/apksim/work/runtime/icu && \
     # Unused heap pages given back while idle (HeapTrim.java).
     gcc -O2 -shared -fPIC -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
       -o /opt/apksim/work/runtime/libheaptrim.so native/heaptrim.c -ldl && \
+    if [ "$(uname -m)" = x86_64 ]; then gcc -O2 -Wall -shared -fPIC -D_GNU_SOURCE -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
+      -o /opt/apksim/work/runtime/libhwuipatch.so native/hwuipatch.c -ldl -lm -lpthread; fi && \
     gcc -O2 -Wall -shared -fPIC -D_GNU_SOURCE -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -fno-delete-null-pointer-checks -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
       -o /opt/apksim/work/runtime/libdevicepaths.so native/devicepaths.c -ldl && \
     # android.util.Xml.parse with a SAX handler (NativeExpat.java): Android's ExpatParser over the distribution's Expat (libexpat1 below).
